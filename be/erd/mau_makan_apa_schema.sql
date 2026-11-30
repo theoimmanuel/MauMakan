@@ -97,10 +97,13 @@ CREATE TABLE sessions (
 CREATE TABLE swipes (
     id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    food_id    UUID NOT NULL REFERENCES foods(id)    ON DELETE CASCADE,
+    food_id    UUID REFERENCES foods(id)             ON DELETE CASCADE,
     action     VARCHAR(10) NOT NULL CHECK (action IN ('like', 'skip')),
-    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    place_id   UUID REFERENCES places(id)            ON DELETE CASCADE, -- migrasi 004
+    CONSTRAINT swipes_target_check CHECK (food_id IS NOT NULL OR place_id IS NOT NULL)
 );
+CREATE UNIQUE INDEX swipes_session_place_unique ON swipes (session_id, place_id) WHERE place_id IS NOT NULL;
 
 -- ---------------------------------------------------------
 -- FAVORITES
@@ -108,10 +111,13 @@ CREATE TABLE swipes (
 CREATE TABLE favorites (
     id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    food_id    UUID NOT NULL REFERENCES foods(id)  ON DELETE CASCADE,
+    food_id    UUID REFERENCES foods(id)           ON DELETE CASCADE,
     created_at TIMESTAMP NOT NULL DEFAULT NOW(),
-    UNIQUE (user_id, food_id)
+    place_id   UUID REFERENCES places(id)          ON DELETE CASCADE, -- migrasi 004
+    UNIQUE (user_id, food_id),
+    CONSTRAINT favorites_target_check CHECK (food_id IS NOT NULL OR place_id IS NOT NULL)
 );
+CREATE UNIQUE INDEX favorites_user_place_unique ON favorites (user_id, place_id) WHERE place_id IS NOT NULL;
 
 -- ---------------------------------------------------------
 -- HISTORY (rekam jejak makanan yang akhirnya dipilih)
@@ -119,9 +125,41 @@ CREATE TABLE favorites (
 CREATE TABLE history (
     id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id    UUID NOT NULL REFERENCES users(id)  ON DELETE CASCADE,
-    food_id    UUID NOT NULL REFERENCES foods(id)  ON DELETE CASCADE,
+    food_id    UUID REFERENCES foods(id)           ON DELETE CASCADE,
     place_id   UUID REFERENCES places(id)          ON DELETE SET NULL,
-    chosen_at  TIMESTAMP NOT NULL DEFAULT NOW()
+    chosen_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+    session_id UUID REFERENCES sessions(id)        ON DELETE SET NULL -- migrasi 004
+);
+CREATE UNIQUE INDEX history_session_place_unique ON history (session_id, place_id)
+    WHERE session_id IS NOT NULL AND place_id IS NOT NULL;
+
+-- ---------------------------------------------------------
+-- RECOMMENDATION_ITEMS (hasil rekomendasi per sesi, urut skor; migrasi 003)
+-- ---------------------------------------------------------
+CREATE TABLE recommendation_items (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    session_id      UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    google_place_id VARCHAR(255) NOT NULL,
+    rank            SMALLINT NOT NULL CHECK (rank >= 1),
+    score           NUMERIC(5, 2) NOT NULL CHECK (score BETWEEN 0 AND 100),
+    score_breakdown JSONB NOT NULL,
+    reason          TEXT NOT NULL,
+    action          VARCHAR(10) CHECK (action IN ('like', 'skip')), -- NULL sampai ada feedback
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    tags            TEXT[] NOT NULL DEFAULT '{}', -- migrasi 005: tag turunan MauMakan
+    UNIQUE (session_id, rank),
+    UNIQUE (session_id, google_place_id)
+);
+
+-- ---------------------------------------------------------
+-- USER_TASTE_PROFILES (bobot selera per tag, dipelajari dari Like/Skip; migrasi 005)
+-- ---------------------------------------------------------
+CREATE TABLE user_taste_profiles (
+    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tag        VARCHAR(100) NOT NULL,
+    weight     DOUBLE PRECISION NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, tag)
 );
 
 -- ---------------------------------------------------------
