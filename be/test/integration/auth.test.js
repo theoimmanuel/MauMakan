@@ -4,8 +4,9 @@ import { readFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { createApp } from '../src/app.js'
-import { tokenHash } from '../src/auth.js'
+import { createApp } from '../../src/app.js'
+import { tokenHash } from '../../src/services/auth.service.js'
+import { createLogger } from '../../src/utils/logger.js'
 
 if (!process.env.TEST_DATABASE_URL) {
   throw new Error('Isi TEST_DATABASE_URL dengan database PostgreSQL khusus pengujian.')
@@ -13,16 +14,20 @@ if (!process.env.TEST_DATABASE_URL) {
 const schema = `auth_test_${randomUUID().replaceAll('-', '')}`
 const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL })
 const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, options: `-c search_path=${schema},public` })
+const logger = createLogger({ level: 'silent' })
 let server
 let baseUrl
 
 before(async () => {
   await admin.query(`CREATE SCHEMA ${schema}`)
-  await pool.query(await readFile(new URL('../erd/mau_makan_apa_schema.sql', import.meta.url), 'utf8'))
-  server = createApp(pool, { rateLimit: 100, searchPlaces: async ({ location }) => {
-    if (location === 'kosong') return { places: [] }
-    return { places: [{ id: 'test-google-id', name: 'Warung Uji', address: 'Sleman' }] }
-  } })
+  await pool.query(await readFile(new URL('../../erd/mau_makan_apa_schema.sql', import.meta.url), 'utf8'))
+  // Lokasi teks "kosong" di-geocode ke (0, 0), dan di sana Google tiruan tidak menemukan restoran.
+  server = createApp(pool, { rateLimit: 100, logger,
+    geocode: async (text) => (text === 'kosong' ? { lat: 0, lng: 0 } : { lat: -7.7156, lng: 110.3556 }),
+    searchPlaces: async ({ near }) => {
+      if (near.lat === 0) return { places: [] }
+      return { places: [{ id: 'test-google-id', name: 'Warung Uji', address: 'Sleman', coordinates: null }] }
+    } })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   baseUrl = `http://127.0.0.1:${server.address().port}`
@@ -178,7 +183,7 @@ test('registration rolls back the account if session creation fails', async () =
 })
 
 test('auth attempts are rate limited', async () => {
-  const limited = createApp(pool, { rateLimit: 1 })
+  const limited = createApp(pool, { rateLimit: 1, logger })
   limited.listen(0, '127.0.0.1')
   await once(limited, 'listening')
   const url = `http://127.0.0.1:${limited.address().port}/auth/login`
@@ -204,7 +209,7 @@ test('migration upgrades legacy users without dropping existing data', async () 
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       );
       INSERT INTO users (name, email, password_hash) VALUES ('Existing', 'old@example.com', 'existing-hash');`)
-    await db.query(await readFile(new URL('../migrations/001_user_auth.sql', import.meta.url), 'utf8'))
+    await db.query(await readFile(new URL('../../migrations/001_user_auth.sql', import.meta.url), 'utf8'))
     const { rows } = await db.query("SELECT name FROM users WHERE email = 'old@example.com'")
     assert.equal(rows[0].name, 'Existing')
     await db.query('SELECT * FROM auth_sessions')
@@ -235,7 +240,34 @@ test('places requires a session, persists stable IDs and returns existing food r
   await pool.query('INSERT INTO food_places (food_id, place_id, price) VALUES ($1, $2, $3)', [food.id, place.placeId, 15000])
   const { places: [again] } = await (await search(guest.token)).json()
   assert.equal(again.placeId, place.placeId)
-  assert.deepEqual(again.foods, [{ id: food.id, name: 'Nasi Uji', price: 15000 }])
+  assert.deepEqual(again.foods, [{ id: food.id, name: 'Nasi Uji', category: null, mood_tag: null, price: 15000, price_min: null, price_max: null }])
   assert.equal((await pool.query("SELECT count(*) FROM places WHERE google_place_id = 'test-google-id'")).rows[0].count, '1')
-  assert.deepEqual(await (await search(guest.token, 'kosong')).json(), { places: [] })
+  const empty = await (await search(guest.token, 'kosong')).json()
+  assert.match(empty.session_id, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(empty.places, [])
+})
+
+test('sessions last exactly 24 hours and only the token hash is stored', async () => {
+  const before = Date.now()
+  const { status, data } = await request('/auth/register', { ...credentials, email: 'ttl@example.com' })
+  assert.equal(status, 201)
+  const expiresIn = new Date(data.expires_at).getTime() - before
+  assert.ok(Math.abs(expiresIn - 24 * 60 * 60 * 1000) < 60_000, `berlaku ±24 jam, bukan ${expiresIn} ms`)
+  const { rows: [session] } = await pool.query(
+    `SELECT token_hash, expires_at - created_at = INTERVAL '24 hours' AS exact
+     FROM auth_sessions WHERE user_id = $1`, [data.user.id])
+  assert.equal(session.exact, true)
+  assert.equal(session.token_hash, tokenHash(data.token))
+  const { rows: [plain] } = await pool.query('SELECT count(*)::int AS count FROM auth_sessions WHERE token_hash = $1', [data.token])
+  assert.equal(plain.count, 0, 'token asli tidak pernah disimpan')
+})
+
+test('logout leaves the same user\'s other sessions active', async () => {
+  const first = (await request('/auth/login', credentials)).data
+  const second = (await request('/auth/login', credentials)).data
+  assert.equal((await request('/auth/logout', undefined, first.token)).status, 200)
+  assert.equal((await request('/auth/me', undefined, first.token, 'GET')).status, 401)
+  const me = await request('/auth/me', undefined, second.token, 'GET')
+  assert.equal(me.status, 200)
+  assert.equal(me.data.user.id, second.user.id)
 })
