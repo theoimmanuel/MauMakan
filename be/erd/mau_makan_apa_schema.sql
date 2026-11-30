@@ -60,11 +60,16 @@ CREATE TABLE places (
     latitude         DOUBLE PRECISION,
     longitude        DOUBLE PRECISION,
     google_place_id  VARCHAR(255),
-    created_at       TIMESTAMP NOT NULL DEFAULT NOW()
+    created_at       TIMESTAMP NOT NULL DEFAULT NOW(),
+    source           TEXT, -- migrasi 007: 'osm' untuk data OpenStreetMap
+    external_id      TEXT, -- migrasi 007: '<type>/<id>' di sumber
+    category         TEXT, -- migrasi 007: amenity OSM
+    cuisine          TEXT  -- migrasi 007: tag cuisine OSM apa adanya
 );
 
 -- ---------------------------------------------------------
 CREATE UNIQUE INDEX places_google_place_id_unique ON places (google_place_id);
+CREATE UNIQUE INDEX places_source_external_id_unique ON places (source, external_id); -- migrasi 007
 
 -- FOOD_PLACES (junction: makanan tersedia di tempat mana, harga berapa)
 -- ---------------------------------------------------------

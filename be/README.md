@@ -60,10 +60,33 @@ Aturan:
 | `003_recommendation_items.sql` | Hasil rekomendasi per sesi (urutan, skor, rincian, alasan, aksi) |
 | `004_place_feedback.sql` | `swipes`, `history`, `favorites` bisa menunjuk tempat (`place_id`) |
 | `005_user_taste_profiles.sql` | Profil selera per user dan tag per item rekomendasi |
+| `007_osm_places.sql` | `places.source`, `external_id`, `category`, `cuisine` + unique `(source, external_id)` untuk impor OpenStreetMap |
 
 **Database yang sudah ada tanpa catatan migrasi** (dibuat manual dengan `psql`) membuat `npm run migrate` berhenti dengan pesan. Pastikan skemanya setara migrasi tertentu, tandai sekali dengan `npm run migrate -- --baseline=002` (ganti nomornya), lalu jalankan `npm run migrate` seperti biasa.
 
 `npm run seed` menambahkan ±37 makanan khas dengan `category` (nasi, mie, ayam, daging, seafood, berkuah, sayur, jajanan, dessert, minuman), `mood_tag` (pedas, manis, berat, ringan; sama dengan pilihan "Tipe Makanan" di frontend), dan kisaran harga. Makanan yang namanya sudah ada tidak ditambah atau ditimpa.
+
+## Data tempat dari OpenStreetMap
+
+`npm run seed:osm` (jalankan setelah `npm run migrate`) mengambil tempat makan di DIY dari [Overpass API](https://overpass-api.de/) dan meng-upsert-nya ke `places`:
+
+- Lima wilayah, satu query per wilayah, berurutan dengan jeda: Kota Yogyakarta, Sleman (termasuk Godean), Bantul, Kulon Progo, Gunungkidul. Batasnya adalah area administratif OSM `admin_level=5`; nama di OSM adalah `Kota Yogyakarta`, `Sleman`, `Bantul`, `Kulonprogo`, `Gunungkidul`. Skrip berhenti bila area tidak ditemukan tepat satu kali.
+- Elemen node/way/relation dengan `amenity` = restaurant, cafe, fast_food, food_court. Baris: `source = 'osm'`, `external_id = '<type>/<id>'`, `name`, `latitude`/`longitude` (titik node atau `center` way/relation), `category` = amenity, `cuisine` = tag cuisine apa adanya, `address` = gabungan tag `addr:*`. Elemen tanpa nama atau koordinat dilewati dan dihitung di laporan. `opening_hours` hanya dihitung karena `places` belum punya kolomnya.
+- Upsert `ON CONFLICT (source, external_id)` hanya memperbarui kolom turunan OSM di atas, dan hanya bila isinya berubah; `cuisine`/`address` yang kosong di OSM tidak menghapus isi yang sudah ada. Kolom lain (termasuk enrichment kelak) tidak disentuh. Aman dijalankan ulang.
+- Respons mentah disimpan di `seeds/osm-raw-<wilayah>.json` (di-ignore git) sehingga run berikutnya tidak memanggil API. Permintaan memakai User-Agent MauMakan, timeout 180 detik, maks. 3 ulangan dengan jeda 15/30/60 detik untuk 429/5xx/timeout, lalu mirror Overpass.
+
+```sh
+npm run seed:osm -- --dry-run            # laporan saja, tanpa menulis (membandingkan dengan DB bila bisa)
+npm run seed:osm -- --only=sleman        # satu wilayah: yogyakarta, sleman, bantul, kulonprogo, gunungkidul
+npm run seed:osm -- --refresh            # abaikan cache, ambil ulang dari Overpass
+npm run seed:osm -- --export-template    # tulis seeds/enrichment-template.csv dari places (source = 'osm')
+```
+
+`seeds/enrichment-template.csv` (UTF-8 dengan BOM, bisa dibuka di Excel/Sheets) berisi `external_id,name,category,cuisine,lat,lng` dan kolom kosong `price_level,mood_tags,food_type,menu_utama,suasana,cocok_untuk` untuk diisi tim. `external_id` adalah kunci saat data diimpor kembali.
+
+### Atribusi OpenStreetMap (wajib)
+
+Data tempat berasal dari © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) dan dilisensikan di bawah [Open Database License (ODbL)](https://opendatacommons.org/licenses/odbl/). Aplikasi **wajib** menampilkan atribusi "© OpenStreetMap contributors" yang terlihat oleh pengguna di tempat data ini ditampilkan (mis. kartu rekomendasi atau halaman Tentang), dengan tautan ke https://www.openstreetmap.org/copyright. Database turunan yang dibagikan ke publik juga harus memakai ODbL.
 
 ## Pengujian
 

@@ -11,6 +11,7 @@
     "start": "node --env-file-if-exists=.env src/server.js",
     "migrate": "node --env-file-if-exists=.env src/db/migrate.js",
     "seed": "node --env-file-if-exists=.env src/db/seed.js",
+    "seed:osm": "node --env-file-if-exists=.env seeds/import-osm-places.js",
     "metrics": "node --env-file-if-exists=.env src/db/metrics.js",
     "test": "node --env-file-if-exists=.env --test --test-concurrency=1 \"test/**/*.test.js\"",
     "test:unit": "node --test \"test/unit/**/*.test.js\""

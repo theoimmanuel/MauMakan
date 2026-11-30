@@ -1,3 +1,5 @@
 node_modules/
 .env
 *.log
+# Respons mentah Overpass (cache npm run seed:osm)
+osm-raw-*.json
