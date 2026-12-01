@@ -1,3 +1,5 @@
+import { PLACE_COLUMNS } from './place.repository.js'
+
 // Favorit tempat milik user. Mengembalikan null jika tempat sudah difavoritkan.
 export async function insertPlaceFavorite(db, { userId, placeId }) {
   const { rows } = await db.query(
@@ -9,20 +11,16 @@ export async function insertPlaceFavorite(db, { userId, placeId }) {
   return rows[0] ?? null
 }
 
-export async function deletePlaceFavorite(db, { userId, googlePlaceId }) {
-  const { rowCount } = await db.query(
-    `DELETE FROM favorites f USING places p
-     WHERE f.place_id = p.id AND f.user_id = $1 AND p.google_place_id = $2`,
-    [userId, googlePlaceId],
-  )
+export async function deletePlaceFavorite(db, { userId, placeId }) {
+  const { rowCount } = await db.query('DELETE FROM favorites WHERE user_id = $1 AND place_id = $2', [userId, placeId])
   return rowCount > 0
 }
 
 export async function listPlaceFavorites(db, userId) {
   const { rows } = await db.query(
-    `SELECT p.id AS place_id, p.google_place_id, p.name, p.address, f.created_at
+    `SELECT ${PLACE_COLUMNS}, f.created_at
      FROM favorites f JOIN places p ON p.id = f.place_id
-     WHERE f.user_id = $1 ORDER BY f.created_at DESC, p.google_place_id`,
+     WHERE f.user_id = $1 ORDER BY f.created_at DESC, p.id`,
     [userId],
   )
   return rows

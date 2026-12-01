@@ -1,5 +1,5 @@
 import { sendJson, sendNoContent } from '../utils/http.js'
-import { requireGooglePlaceId } from '../validators/common.validator.js'
+import { requireUuid } from '../validators/common.validator.js'
 import { validateChoice, validateFavorite, validateHistoryQuery, validateSwipe } from '../validators/feedback.validator.js'
 
 export function createSwipeController(swipeService) {
@@ -31,8 +31,16 @@ export function createFavoriteController(favoriteService) {
       sendJson(response, created ? 201 : 200, { favorite })
     },
     async remove(request, response) {
-      await favoriteService.remove(request.user, requireGooglePlaceId(request.params.google_place_id))
+      await favoriteService.remove(request.user, requireUuid(request.params.place_id, 'place_id'))
       sendNoContent(response)
+    },
+  }
+}
+
+export function createStatsController(statsService) {
+  return {
+    async show(request, response) {
+      sendJson(response, 200, { stats: await statsService.show(request.user) })
     },
   }
 }

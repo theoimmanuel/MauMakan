@@ -1,26 +1,19 @@
 import { HttpError } from '../utils/httpError.js'
-import { isMissing, queryInteger, requireGooglePlaceId, requireUuid } from './common.validator.js'
+import { isMissing, queryInteger, requireUuid } from './common.validator.js'
 
 export const SWIPE_ACTIONS = ['like', 'skip']
 export const HISTORY_PAGE = { fallback: 20, min: 1, max: 50 }
 
-// POST /swipes { session_id, google_place_id, action: 'like' | 'skip' }
+// POST /swipes { item_id, action: 'like' | 'skip' }
 export function validateSwipe(body) {
   const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : ''
   if (!SWIPE_ACTIONS.includes(action)) throw new HttpError(400, 'action harus like atau skip.')
-  return {
-    sessionId: requireUuid(body.session_id, 'session_id'),
-    googlePlaceId: requireGooglePlaceId(body.google_place_id),
-    action,
-  }
+  return { itemId: requireUuid(body.item_id, 'item_id'), action }
 }
 
-// POST /history { session_id, google_place_id } — tempat yang akhirnya dipilih.
+// POST /history { item_id } — tempat yang akhirnya dipilih (mis. membuka rute).
 export function validateChoice(body) {
-  return {
-    sessionId: requireUuid(body.session_id, 'session_id'),
-    googlePlaceId: requireGooglePlaceId(body.google_place_id),
-  }
+  return { itemId: requireUuid(body.item_id, 'item_id') }
 }
 
 // GET /history?limit=20&offset=0&session_id=...
@@ -33,7 +26,7 @@ export function validateHistoryQuery(params) {
   }
 }
 
-// POST /favorites { google_place_id }
+// POST /favorites { place_id }
 export function validateFavorite(body) {
-  return { googlePlaceId: requireGooglePlaceId(body.google_place_id) }
+  return { placeId: requireUuid(body.place_id, 'place_id') }
 }

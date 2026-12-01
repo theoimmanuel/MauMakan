@@ -1,26 +1,28 @@
 import { HttpError } from '../utils/httpError.js'
-import { findPlaceByGoogleId } from '../repositories/place.repository.js'
+import { findPlaceById } from '../repositories/place.repository.js'
 import { deletePlaceFavorite, insertPlaceFavorite, listPlaceFavorites } from '../repositories/favorite.repository.js'
+import { mapsUrl, toPlace } from './placeDisplay.service.js'
 
-export function createFavoriteService({ pool, describePlaces }) {
+export function createFavoriteService({ pool }) {
   return {
     async list(user) {
       const rows = await listPlaceFavorites(pool, user.id)
-      const places = await describePlaces(rows)
-      return rows.map((row, index) => ({ ...places[index], created_at: row.created_at }))
+      return rows.map((row) => ({ place: toPlace(row), maps_url: mapsUrl(row.latitude, row.longitude), created_at: row.created_at }))
     },
 
-    // Hanya tempat yang pernah muncul di rekomendasi (sudah ada di tabel places) yang bisa difavoritkan.
-    async add(user, { googlePlaceId }) {
-      const place = await findPlaceByGoogleId(pool, googlePlaceId)
+    async add(user, { placeId }) {
+      const place = await findPlaceById(pool, placeId)
       if (!place) throw new HttpError(404, 'Tempat tidak ditemukan.')
-      const inserted = await insertPlaceFavorite(pool, { userId: user.id, placeId: place.id })
-      return { created: inserted !== null, favorite: { id: googlePlaceId, placeId: place.id } }
+      const inserted = await insertPlaceFavorite(pool, { userId: user.id, placeId })
+      return {
+        created: inserted !== null,
+        favorite: { place: toPlace(place), maps_url: mapsUrl(place.latitude, place.longitude) },
+      }
     },
 
     // Idempoten: menghapus favorit yang tidak ada tetap sukses.
-    async remove(user, googlePlaceId) {
-      return deletePlaceFavorite(pool, { userId: user.id, googlePlaceId })
+    async remove(user, placeId) {
+      return deletePlaceFavorite(pool, { userId: user.id, placeId })
     },
   }
 }
