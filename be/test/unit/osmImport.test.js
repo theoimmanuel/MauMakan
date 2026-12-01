@@ -117,9 +117,13 @@ test('template CSV has the agreed header, BOM, quoting, and empty enrichment col
   const csv = toTemplateCsv([{ external_id: 'node/1', name: 'Warung "Pak, Bagong"', category: 'restaurant', cuisine: null, latitude: -7.7, longitude: 110.3 }])
   assert.ok(csv.startsWith('﻿'))
   const [header, row, end] = csv.slice(1).split('\r\n')
-  assert.equal(header, 'external_id,name,category,cuisine,lat,lng,price_level,mood_tags,food_type,menu_utama,suasana,cocok_untuk')
-  assert.equal(row, 'node/1,"Warung ""Pak, Bagong""",restaurant,,-7.7,110.3,,,,,,')
+  assert.equal(header, 'external_id,name,category,cuisine,lat,lng,food_types,mood_tags,price_min,price_max,menu_utama,suasana,cocok_untuk')
+  assert.equal(row, 'node/1,"Warung ""Pak, Bagong""",restaurant,,-7.7,110.3,,,,,,,')
   assert.equal(end, '')
+  // Nilai enrichment yang sudah ada ikut diekspor (daftar dipisah titik koma).
+  const filled = toTemplateCsv([{ external_id: 'node/2', name: 'Soto', latitude: -7.7, longitude: 110.3,
+    food_types: ['makanan_berat'], mood_tags: ['gurih', 'berkuah'], price_min: 12000, price_max: 20000, menu_utama: 'soto ayam, nasi' }])
+  assert.equal(filled.slice(1).split('\r\n')[1], 'node/2,Soto,,,-7.7,110.3,makanan_berat,gurih;berkuah,12000,20000,"soto ayam, nasi",,')
 })
 
 test('Overpass is retried with growing delays on 429/504, then a mirror is tried', async () => {

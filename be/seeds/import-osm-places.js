@@ -41,8 +41,10 @@ const RETRY_STATUS = new Set([429, 502, 503, 504])
 const PAUSE_BETWEEN_REGIONS_MS = 5_000
 const BATCH_SIZE = 500
 
-const TEMPLATE_COLUMNS = ['external_id', 'name', 'category', 'cuisine', 'lat', 'lng',
-  'price_level', 'mood_tags', 'food_type', 'menu_utama', 'suasana', 'cocok_untuk']
+// Kolom enrichment dibaca seeds/import-enrichment.js; name..lng hanya konteks untuk tim pengisi.
+// food_types dan mood_tags: beberapa nilai dipisah titik koma, mis. "makanan_berat" atau "gurih;berkuah".
+export const TEMPLATE_COLUMNS = ['external_id', 'name', 'category', 'cuisine', 'lat', 'lng',
+  'food_types', 'mood_tags', 'price_min', 'price_max', 'menu_utama', 'suasana', 'cocok_untuk']
 
 // ---------------------------------------------------------------------------
 // Fungsi murni (diuji di test/unit/osmImport.test.js)
@@ -163,11 +165,13 @@ function csvField(value) {
   return /[",\r\n]|^\s|\s$/.test(string) ? `"${string.replaceAll('"', '""')}"` : string
 }
 
-// CSV RFC 4180 (CRLF) dengan BOM agar Excel membaca UTF-8 dengan benar. Kolom enrichment dikosongkan.
+// CSV RFC 4180 (CRLF) dengan BOM agar Excel membaca UTF-8 dengan benar.
+// Kolom enrichment berisi nilai yang sudah ada di database (kosong bila belum diisi), jadi ekspor ulang tidak menghapusnya.
 export function toTemplateCsv(rows) {
   const lines = [TEMPLATE_COLUMNS.join(',')]
   for (const row of rows) {
-    const values = { ...row, lat: row.latitude, lng: row.longitude }
+    const list = (value) => (Array.isArray(value) && value.length ? value.join(';') : null)
+    const values = { ...row, lat: row.latitude, lng: row.longitude, food_types: list(row.food_types), mood_tags: list(row.mood_tags) }
     lines.push(TEMPLATE_COLUMNS.map((column) => csvField(values[column])).join(','))
   }
   return `﻿${lines.join('\r\n')}\r\n`
@@ -250,7 +254,7 @@ async function readCache(region) {
 
 // Hanya kolom turunan OSM yang diperbarui, dan hanya bila isinya berubah (baris yang sama tidak dihitung
 // "diperbarui"). cuisine/address dari OSM yang kosong tidak menghapus isi yang sudah ada.
-// Kolom lain (google_place_id, created_at, dan kolom enrichment kelak) tidak pernah disentuh.
+// Kolom lain (google_place_id, created_at, kolom enrichment, embedding) tidak pernah disentuh.
 const UPSERT_SQL = `
   INSERT INTO places (source, external_id, name, latitude, longitude, category, cuisine, address)
   SELECT 'osm', u.external_id, u.name, u.latitude, u.longitude, u.category, u.cuisine, u.address
@@ -292,7 +296,8 @@ async function countExisting(pool, places) {
 
 async function exportTemplate(pool, log) {
   const { rows } = await pool.query(
-    `SELECT external_id, name, category, cuisine, latitude, longitude
+    `SELECT external_id, name, category, cuisine, latitude, longitude,
+            food_types, mood_tags, price_min, price_max, menu_utama, suasana, cocok_untuk
      FROM places WHERE source = 'osm' ORDER BY name, external_id`)
   const file = new URL('enrichment-template.csv', SEEDS_DIR)
   await writeFile(file, toTemplateCsv(rows))
