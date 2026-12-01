@@ -1,16 +1,34 @@
-# React + Vite
+# MauMakan Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Next.js 16 (App Router) + React 19 + Tailwind CSS 4.
 
-Currently, two official plugins are available:
+## Menjalankan
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+```bash
+cp .env.example .env.local   # isi NEXT_PUBLIC_API_BASE_URL
+npm install
+npm run dev                  # http://localhost:5173
+```
 
-## React Compiler
+Port 5173 dipakai karena backend berjalan di port 3000 dan `FRONTEND_ORIGIN` bawaan backend adalah `http://localhost:5173`.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+| Script | Fungsi |
+| --- | --- |
+| `npm run dev` | Server pengembangan |
+| `npm run build` | Build produksi (output standalone untuk Docker) |
+| `npm run start` | Menjalankan hasil build |
+| `npm run lint` | ESLint (config Next.js core-web-vitals) |
+| `npm test` | Tes unit Vitest di `test/unit` |
 
-## Expanding the ESLint configuration
+## Variabel env
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+| Nama | Keterangan |
+| --- | --- |
+| `NEXT_PUBLIC_API_BASE_URL` | URL backend, tanpa garis miring di akhir |
+| `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Opsional |
+
+Variabel `NEXT_PUBLIC_*` ditanam saat build.
+
+## Struktur
+
+Lihat `Milestone Frontend MauMakan.md`. Perbedaan karena memakai Next.js: `src/app/` (App Router) menggantikan `main.jsx`, `index.html`, dan React Router; `src/App.jsx` hanya berisi provider. Impor memakai alias `@/` ke `src/`. Token desain ada di `src/index.css` (`@theme`).
