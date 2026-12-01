@@ -6,7 +6,15 @@ const DEFAULTS = {
   PORT: '3000',
   FRONTEND_ORIGIN: 'http://localhost:5173',
   LOG_LEVEL: 'info',
+  // Model embedding (A0). Keluarga e5 memakai awalan "query: " / "passage: " (lihat src/ai/embedding.js).
+  EMBEDDING_MODEL: 'Xenova/multilingual-e5-small',
+  EMBEDDING_DIM: '384',
+  // Relatif terhadap folder be/ (cwd npm). Ikut disalin ke image bila di-deploy.
+  MODEL_CACHE_DIR: '.model-cache',
+  AI_ENABLED: 'true',
 }
+
+const BOOLEAN = { true: true, false: false, '1': true, '0': false }
 
 function read(source, name) {
   const value = source[name]
@@ -42,6 +50,22 @@ export function loadConfig(source = process.env) {
     errors.push(`LOG_LEVEL harus salah satu dari ${Object.keys(LOG_LEVELS).join(', ')}.`)
   }
 
+  const embeddingDimText = read(source, 'EMBEDDING_DIM')
+  const embeddingDim = Number(embeddingDimText)
+  if (!/^\d+$/.test(embeddingDimText) || embeddingDim < 8 || embeddingDim > 4096) {
+    errors.push(`EMBEDDING_DIM harus bilangan bulat 8–4096, bukan "${embeddingDimText}".`)
+  }
+
+  const embeddingModel = read(source, 'EMBEDDING_MODEL')
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(embeddingModel)) {
+    errors.push(`EMBEDDING_MODEL harus nama model Hugging Face "pemilik/nama", bukan "${embeddingModel}".`)
+  }
+
+  const aiEnabledText = read(source, 'AI_ENABLED').toLowerCase()
+  if (!(aiEnabledText in BOOLEAN)) {
+    errors.push(`AI_ENABLED harus true atau false, bukan "${aiEnabledText}".`)
+  }
+
   if (errors.length) {
     throw new Error(`Konfigurasi env tidak valid:\n- ${errors.join('\n- ')}`)
   }
@@ -51,8 +75,11 @@ export function loadConfig(source = process.env) {
     host: read(source, 'HOST'),
     port,
     frontendOrigin,
-    // Opsional: tanpa key, POST /recommendations menjawab 503.
-    googlePlacesApiKey: read(source, 'GOOGLE_PLACES_API_KEY') ?? '',
     logLevel,
+    embeddingModel,
+    embeddingDim,
+    modelCacheDir: read(source, 'MODEL_CACHE_DIR'),
+    // false: rekomendasi tetap jalan tanpa kemiripan makna (bobot w3 = 0).
+    aiEnabled: BOOLEAN[aiEnabledText],
   })
 }

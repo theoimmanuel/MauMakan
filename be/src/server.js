@@ -2,9 +2,8 @@ import { loadConfig } from './config/env.js'
 import { createLogger } from './utils/logger.js'
 import { createPool } from './db/pool.js'
 import { ping } from './repositories/health.repository.js'
-import {
-  createGooglePlacesClient, createGooglePlacesGeocoder, createGooglePlaceDetailsClient,
-} from './clients/googlePlaces.client.js'
+import { createNominatimGeocoder } from './clients/nominatim.client.js'
+import { createEmbedder } from './ai/embedding.js'
 import { createApp } from './app.js'
 
 let config
@@ -18,15 +17,25 @@ try {
 const logger = createLogger({ level: config.logLevel })
 const pool = createPool(config.databaseUrl, logger)
 await ping(pool)
-if (!config.googlePlacesApiKey) {
-  logger.warn('GOOGLE_PLACES_API_KEY kosong; POST /recommendations dan lokasi teks di POST /sessions akan menjawab 503.')
+
+const embedder = createEmbedder({
+  model: config.embeddingModel, dim: config.embeddingDim, cacheDir: config.modelCacheDir, enabled: config.aiEnabled,
+})
+if (config.aiEnabled) {
+  // Warm-up: muat model saat start agar permintaan pertama tidak lambat. Server tetap melayani selama memuat;
+  // bila gagal, rekomendasi jalan tanpa kemiripan makna dan pemuatan dicoba lagi pada permintaan berikutnya.
+  const started = performance.now()
+  embedder.load()
+    .then(() => logger.info('Model embedding siap', { model: config.embeddingModel, ms: Math.round(performance.now() - started) }))
+    .catch((error) => logger.warn('Model embedding gagal dimuat', { model: config.embeddingModel, error: error?.name }))
+} else {
+  logger.warn('AI_ENABLED=false: rekomendasi tanpa kemiripan makna.')
 }
 
 const server = createApp(pool, {
   frontendOrigin: config.frontendOrigin,
-  searchPlaces: createGooglePlacesClient({ apiKey: config.googlePlacesApiKey }),
-  geocode: createGooglePlacesGeocoder({ apiKey: config.googlePlacesApiKey }),
-  getPlaceDetails: createGooglePlaceDetailsClient({ apiKey: config.googlePlacesApiKey }),
+  geocode: createNominatimGeocoder(),
+  embedder,
   logger,
 })
 server.listen(config.port, config.host, () => {

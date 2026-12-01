@@ -1,7 +1,6 @@
 import { createServer } from 'node:http'
-import {
-  createGooglePlacesClient, createGooglePlacesGeocoder, createGooglePlaceDetailsClient,
-} from './clients/googlePlaces.client.js'
+import { createNominatimGeocoder } from './clients/nominatim.client.js'
+import { createEmbedder } from './ai/embedding.js'
 import { logger as defaultLogger } from './utils/logger.js'
 import { createRouter } from './routes/index.js'
 import { requestLogger } from './middlewares/requestLogger.middleware.js'
@@ -10,17 +9,18 @@ import { cors } from './middlewares/cors.middleware.js'
 import { handleError } from './middlewares/error.middleware.js'
 
 // Perakit: middleware global → router → satu penanganan error.
+// embedder bawaan nonaktif (tes tidak memuat model); server.js memberikan embedder sungguhan.
 export function createApp(pool, {
   frontendOrigin = 'http://localhost:5173',
   rateLimit = 30,
-  searchPlaces = createGooglePlacesClient(),
-  geocode = createGooglePlacesGeocoder(),
-  getPlaceDetails = createGooglePlaceDetailsClient(),
+  recommendationRateLimit,
+  geocode = createNominatimGeocoder(),
+  embedder = createEmbedder({ model: 'disabled/none', dim: 1, enabled: false }),
   logger = defaultLogger,
   random = Math.random,
 } = {}) {
   const middlewares = [requestLogger(logger), securityHeaders(), cors({ origin: frontendOrigin })]
-  const router = createRouter({ pool, searchPlaces, geocode, getPlaceDetails, rateLimit, logger, random })
+  const router = createRouter({ pool, geocode, embedder, rateLimit, recommendationRateLimit, logger, random })
 
   const server = createServer(async (request, response) => {
     try {
@@ -33,7 +33,7 @@ export function createApp(pool, {
       handleError(error, request, response, logger)
     }
   })
-  // Batas waktu agar koneksi lambat/menggantung tidak menahan server (Google sendiri dibatasi 10 detik).
+  // Batas waktu agar koneksi lambat/menggantung tidak menahan server.
   server.headersTimeout = 20_000
   server.requestTimeout = 30_000
   server.routes = router.routes

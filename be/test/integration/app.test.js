@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { createApp } from '../../src/app.js'
 import { createLogger } from '../../src/utils/logger.js'
 import { SECURITY_HEADERS } from '../../src/middlewares/security.middleware.js'
-import { FEEDBACK_LIMIT_MULTIPLIER } from '../../src/routes/index.js'
+import { FEEDBACK_LIMIT_MULTIPLIER, RECOMMENDATION_LIMIT_DIVISOR } from '../../src/routes/index.js'
 
 async function withApp(pool, run, lines = [], options = {}) {
   const logger = createLogger({ level: 'debug', write: (line) => lines.push(JSON.parse(line)) })
@@ -22,7 +22,7 @@ test('GET /health returns 200 when the database answers', async () => {
   await withApp({ query: async () => ({ rows: [] }) }, async (url) => {
     const response = await fetch(`${url}/health`)
     assert.equal(response.status, 200)
-    assert.deepEqual(await response.json(), { status: 'ok', database: 'ok' })
+    assert.deepEqual(await response.json(), { status: 'ok', database: 'ok', model: 'disabled' })
     assert.equal(response.headers.get('cache-control'), 'no-store')
   })
 })
@@ -31,7 +31,7 @@ test('GET /health returns 503 when the database is unreachable', async () => {
   await withApp({ query: async () => { throw Object.assign(new Error('down'), { code: 'ECONNREFUSED' }) } }, async (url) => {
     const response = await fetch(`${url}/health`)
     assert.equal(response.status, 503)
-    assert.deepEqual(await response.json(), { status: 'error', database: 'unreachable' })
+    assert.deepEqual(await response.json(), { status: 'error', database: 'unreachable', model: 'disabled' })
   })
 })
 
@@ -82,11 +82,11 @@ test('default credential limit is 30 per minute, shared by register/login/guest,
 
 test('path parameters route to the right handler; malformed paths are 404', async () => {
   await withApp({}, async (url) => {
-    assert.equal((await fetch(`${url}/favorites/ChIJabc`, { method: 'DELETE' })).status, 401, 'rute ditemukan, butuh login')
+    assert.equal((await fetch(`${url}/favorites/0b6f1c2e-6f1a-4c55-9d1e-6c1f0f7f2a10`, { method: 'DELETE' })).status, 401, 'rute ditemukan, butuh login')
     for (const path of ['/favorites', '/favorites/a/b', '/favorites/%E0%A4%A']) {
       assert.equal((await fetch(`${url}${path}`, { method: 'DELETE' })).status, 404, path)
     }
-    const preflight = await fetch(`${url}/favorites/ChIJabc`, { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173' } })
+    const preflight = await fetch(`${url}/favorites/0b6f1c2e-6f1a-4c55-9d1e-6c1f0f7f2a10`, { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173' } })
     assert.match(preflight.headers.get('access-control-allow-methods'), /DELETE/)
   })
 })
@@ -113,7 +113,7 @@ test('security headers are sent on every response, including errors and CORS pre
 test('feedback endpoints are rate limited too, with a larger quota than credentials', async () => {
   await withApp({}, async (url) => {
     const quota = 2 * FEEDBACK_LIMIT_MULTIPLIER
-    for (const [method, path] of [['POST', '/swipes'], ['POST', '/recommendations/next'], ['POST', '/history'], ['POST', '/favorites'], ['DELETE', '/favorites/ChIJabc']]) {
+    for (const [method, path] of [['POST', '/swipes'], ['GET', '/history'], ['POST', '/history'], ['POST', '/favorites'], ['DELETE', '/favorites/0b6f1c2e-6f1a-4c55-9d1e-6c1f0f7f2a10']]) {
       const send = () => fetch(`${url}${path}`, { method, headers: { 'Content-Type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) })
       const statuses = []
       for (let i = 0; i < quota + 1; i++) statuses.push((await send()).status)
@@ -123,9 +123,21 @@ test('feedback endpoints are rate limited too, with a larger quota than credenti
     }
     const shared = await fetch(`${url}/swipes`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
     assert.equal(shared.status, 429)
-    const history = await fetch(`${url}/favorites/ChIJabc`, { method: 'DELETE' })
+    const history = await fetch(`${url}/favorites/0b6f1c2e-6f1a-4c55-9d1e-6c1f0f7f2a10`, { method: 'DELETE' })
     assert.equal(history.status, 429, 'kuota umpan balik dipakai bersama')
   }, [], { rateLimit: 2 })
+})
+
+test('/recommendations* share a stricter quota than other endpoints (embedding uses CPU)', async () => {
+  await withApp({}, async (url) => {
+    const post = (path) => fetch(`${url}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    const quota = Math.ceil(30 / RECOMMENDATION_LIMIT_DIVISOR)
+    const statuses = []
+    for (let i = 0; i < quota; i++) statuses.push((await post(['/recommendations', '/recommendations/more', '/recommendations/surprise'][i % 3])).status)
+    assert.ok(!statuses.includes(429), String(statuses))
+    assert.equal((await post('/recommendations/surprise')).status, 429)
+    assert.equal((await post('/sessions')).status, 401, 'kuota sesi terpisah')
+  })
 })
 
 test('slow clients are cut off by request and header timeouts', () => {
