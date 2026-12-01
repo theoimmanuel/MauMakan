@@ -1,21 +1,19 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '')
+import { apiRequest } from './apiClient'
 
-export async function getRecommendations(preferences) {
-  let response
-  try {
-    response = await fetch(`${API_BASE_URL}/recommendations`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${sessionStorage.getItem('maumakan.auth.token') ?? ''}`,
-      },
-      body: JSON.stringify(preferences),
-      signal: AbortSignal.timeout(15000),
-    })
-  } catch {
-    throw new Error('Tidak dapat terhubung ke server. Silakan coba lagi.')
-  }
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.message || 'Gagal mengambil tempat makan.')
-  return data
+// Permintaan pertama bisa lebih lambat saat model embedding di server baru dimuat.
+const TIMEOUT_MS = 30_000
+
+/** Top 5 + alternatif: { session_id, understood, relaxed, top: Item[], alternatives: Item[] }. */
+export function getRecommendations(sessionId, { signal } = {}) {
+  return apiRequest('/recommendations', { method: 'POST', body: { session_id: sessionId }, signal, timeoutMs: TIMEOUT_MS })
+}
+
+/** 5 item berikutnya dari daftar tersimpan di server: { items: Item[], remaining }. `items` kosong = habis. */
+export function getMoreRecommendations(sessionId, { signal } = {}) {
+  return apiRequest('/recommendations/more', { method: 'POST', body: { session_id: sessionId }, signal, timeoutMs: TIMEOUT_MS })
+}
+
+/** Surprise Me untuk sesi mode surprise: { session_id, item: Item }. 404 = tidak ada tempat lain lagi. */
+export function getSurprise(sessionId, { signal } = {}) {
+  return apiRequest('/recommendations/surprise', { method: 'POST', body: { session_id: sessionId }, signal, timeoutMs: TIMEOUT_MS })
 }
