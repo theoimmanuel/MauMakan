@@ -3,48 +3,49 @@ import { createAuthService } from '../services/auth.service.js'
 import { createRecommendationService } from '../services/recommendation.service.js'
 import { createHealthService } from '../services/health.service.js'
 import { createPreferenceSessionService } from '../services/preferenceSession.service.js'
-import { createPlaceDisplay } from '../services/placeDisplay.service.js'
 import { createSwipeService } from '../services/swipe.service.js'
 import { createHistoryService } from '../services/history.service.js'
 import { createFavoriteService } from '../services/favorite.service.js'
+import { createStatsService } from '../services/stats.service.js'
 import { createAuthController } from '../controllers/auth.controller.js'
 import { createRecommendationController } from '../controllers/recommendation.controller.js'
 import { createHealthController } from '../controllers/health.controller.js'
 import { createPreferenceSessionController } from '../controllers/preferenceSession.controller.js'
-import { createFavoriteController, createHistoryController, createSwipeController } from '../controllers/feedback.controller.js'
+import {
+  createFavoriteController, createHistoryController, createStatsController, createSwipeController,
+} from '../controllers/feedback.controller.js'
 import { createRateLimiter } from '../middlewares/rateLimit.middleware.js'
 import { jsonBody } from '../middlewares/body.middleware.js'
 import { requireAuth, requireToken } from '../middlewares/auth.middleware.js'
 
 // Swipe cepat wajar terjadi; kuota umpan balik = 4 × kuota dasar (default 120 per menit per IP).
 export const FEEDBACK_LIMIT_MULTIPLIER = 4
+// /recommendations* memakai CPU (embedding): kuota = 1/3 kuota dasar (default 10 per menit per IP).
+export const RECOMMENDATION_LIMIT_DIVISOR = 3
 
 // Peta URL → [middleware route..., controller]. Tambahkan endpoint baru di sini
 // dan di docs/openapi.yaml (dicek oleh test/unit/openapi.test.js).
-export function createRouter({ pool, searchPlaces, geocode, getPlaceDetails, rateLimit, logger, random }) {
+export function createRouter({ pool, geocode, embedder, rateLimit, recommendationRateLimit, logger, random }) {
   const authService = createAuthService({ pool })
   const auth = createAuthController(authService)
   const preferenceSessionService = createPreferenceSessionService({ pool, geocode })
   const preferenceSessions = createPreferenceSessionController(preferenceSessionService)
-  const swipeService = createSwipeService({ pool, preferenceSessions: preferenceSessionService })
   const recommendations = createRecommendationController(createRecommendationService({
-    pool, searchPlaces, preferenceSessions: preferenceSessionService, swipes: swipeService, random,
+    pool, preferenceSessions: preferenceSessionService, embedder, logger, random,
   }))
-  const health = createHealthController(createHealthService({ pool }))
-  const describePlaces = createPlaceDisplay({ getPlaceDetails, logger })
-  const swipes = createSwipeController(swipeService)
-  const history = createHistoryController(
-    createHistoryService({ pool, preferenceSessions: preferenceSessionService, describePlaces }),
-  )
-  const favorites = createFavoriteController(createFavoriteService({ pool, describePlaces }))
+  const health = createHealthController(createHealthService({ pool, embedder }))
+  const swipes = createSwipeController(createSwipeService({ pool }))
+  const history = createHistoryController(createHistoryService({ pool, preferenceSessions: preferenceSessionService }))
+  const favorites = createFavoriteController(createFavoriteService({ pool }))
+  const stats = createStatsController(createStatsService({ pool }))
 
-  // Register, login, dan guest berbagi satu kuota per IP; sesi dan rekomendasi (memanggil Google) punya kuota sendiri.
+  // Register, login, dan guest berbagi satu kuota per IP; sesi (geocoding Nominatim) punya kuota sendiri.
   const credentialLimit = createRateLimiter({ limit: rateLimit })
-  const recommendationLimit = createRateLimiter({ limit: rateLimit })
   const sessionLimit = createRateLimiter({ limit: rateLimit })
-  // GET riwayat/favorit memanggil Place Details Google per tempat.
-  const placeDetailsLimit = createRateLimiter({ limit: rateLimit })
-  // Like/Skip, "Bukan ini", pilihan, dan favorit: murah, tetapi tetap dibatasi agar tidak bisa dibanjiri.
+  const recommendationLimit = createRateLimiter({
+    limit: recommendationRateLimit ?? Math.max(1, Math.ceil(rateLimit / RECOMMENDATION_LIMIT_DIVISOR)),
+  })
+  // Like/Skip, pilihan, favorit, riwayat, statistik: murah, tetapi tetap dibatasi agar tidak bisa dibanjiri.
   const feedbackLimit = createRateLimiter({ limit: rateLimit * FEEDBACK_LIMIT_MULTIPLIER })
   const authenticated = requireAuth(authService)
   const json = jsonBody()
@@ -54,18 +55,19 @@ export function createRouter({ pool, searchPlaces, geocode, getPlaceDetails, rat
     ['POST', '/auth/register', credentialLimit, json, auth.register],
     ['POST', '/auth/login', credentialLimit, json, auth.login],
     ['POST', '/auth/guest', credentialLimit, json, auth.guest],
-    ['GET', '/auth/me', requireAuth(authService), auth.me],
+    ['GET', '/auth/me', authenticated, auth.me],
     ['POST', '/auth/logout', requireToken(), auth.logout],
-    ['POST', '/sessions', sessionLimit, json, requireAuth(authService), preferenceSessions.create],
-    ['POST', '/recommendations', recommendationLimit, json, requireAuth(authService), recommendations.create],
-    ['POST', '/recommendations/next', feedbackLimit, json, authenticated, recommendations.next],
+    ['POST', '/sessions', sessionLimit, json, authenticated, preferenceSessions.create],
+    ['POST', '/recommendations', recommendationLimit, json, authenticated, recommendations.create],
+    ['POST', '/recommendations/more', recommendationLimit, json, authenticated, recommendations.more],
     ['POST', '/recommendations/surprise', recommendationLimit, json, authenticated, recommendations.surprise],
     ['POST', '/swipes', feedbackLimit, json, authenticated, swipes.create],
-    ['GET', '/history', placeDetailsLimit, authenticated, history.list],
+    ['GET', '/history', feedbackLimit, authenticated, history.list],
     ['POST', '/history', feedbackLimit, json, authenticated, history.create],
-    ['GET', '/favorites', placeDetailsLimit, authenticated, favorites.list],
+    ['GET', '/favorites', feedbackLimit, authenticated, favorites.list],
     ['POST', '/favorites', feedbackLimit, json, authenticated, favorites.create],
-    ['DELETE', '/favorites/:google_place_id', feedbackLimit, authenticated, favorites.remove],
+    ['DELETE', '/favorites/:place_id', feedbackLimit, authenticated, favorites.remove],
+    ['GET', '/stats', feedbackLimit, authenticated, stats.show],
   ].map(([method, path, ...handlers]) => ({ method, path, pattern: path.split('/'), handlers }))
 
   // Segmen ":nama" menjadi request.params.nama.
