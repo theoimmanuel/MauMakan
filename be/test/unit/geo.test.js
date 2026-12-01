@@ -31,3 +31,17 @@ test('rejects invalid coordinates', () => {
   }
   assert.equal(isValidCoordinate({ lat: -90, lng: 180 }), true)
 })
+
+test('bounding box contains every point within the radius and is not much larger', async () => {
+  const { boundingBox } = await import('../../src/utils/geo.js')
+  const center = { lat: -7.7829, lng: 110.3671 }
+  const box = boundingBox(center, 3000)
+  for (let angle = 0; angle < 360; angle += 15) {
+    const radians = (angle * Math.PI) / 180
+    const point = { lat: center.lat + (2990 / 111_195) * Math.cos(radians), lng: center.lng + (2990 / (111_195 * Math.cos(center.lat * Math.PI / 180))) * Math.sin(radians) }
+    assert.ok(haversineMeters(center, point) <= 3000)
+    assert.ok(point.lat >= box.minLat && point.lat <= box.maxLat && point.lng >= box.minLng && point.lng <= box.maxLng, `sudut ${angle}`)
+  }
+  assert.ok(box.maxLat - box.minLat < 0.06)
+  assert.throws(() => boundingBox({ lat: 100, lng: 0 }, 10), /Koordinat/)
+})

@@ -1,24 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { validateRecommendationRequest } from '../../src/validators/recommendation.validator.js'
+import { validateSessionRequest, validateSurprise } from '../../src/validators/recommendation.validator.js'
 
-const id = '3F9FAC2E-69BB-4C60-88C9-E70CF2E11C5A'
+const id = '6F9619FF-8B86-D011-B42D-00C04FC964FF'
 
-test('accepts a session id (normalized to lowercase) or a text location', () => {
-  assert.deepEqual(validateRecommendationRequest({ session_id: id }), { sessionId: id.toLowerCase() })
-  assert.deepEqual(validateRecommendationRequest({ location: '  Sleman ' }), { location: 'Sleman' })
-  assert.deepEqual(validateRecommendationRequest({ session_id: id, location: null }), { sessionId: id.toLowerCase() })
+test('recommendations and more need a session_id (uuid, lower-cased)', () => {
+  assert.deepEqual(validateSessionRequest({ session_id: id }), { sessionId: id.toLowerCase() })
+  for (const session_id of [undefined, null, 'abc', 123]) assert.throws(() => validateSessionRequest({ session_id }), /session_id/)
 })
 
-test('rejects missing, ambiguous, or malformed input', () => {
-  for (const body of [{}, { session_id: null, location: null }]) {
-    assert.throws(() => validateRecommendationRequest(body), { status: 400, message: /session_id/ })
-  }
-  assert.throws(() => validateRecommendationRequest({ session_id: id, location: 'Sleman' }), { status: 400, message: /bukan keduanya/ })
-  for (const session_id of ['abc', 123, `${id}x`, '']) {
-    assert.throws(() => validateRecommendationRequest({ session_id }), { status: 400, message: /session_id tidak valid/ })
-  }
-  for (const location of ['', '  ', 'x'.repeat(201), { lat: 1, lng: 2 }]) {
-    assert.throws(() => validateRecommendationRequest({ location }), { status: 400, message: /1–200/ })
-  }
+test('surprise: session_id and coordinates are optional; coordinates must be valid', () => {
+  assert.deepEqual(validateSurprise({}), { sessionId: null, location: null })
+  assert.deepEqual(validateSurprise({ lat: -7.7, lng: 110.3 }), { sessionId: null, location: { lat: -7.7, lng: 110.3 } })
+  assert.deepEqual(validateSurprise({ session_id: id }), { sessionId: id.toLowerCase(), location: null })
+  assert.throws(() => validateSurprise({ lat: -7.7 }), /Koordinat/)
+  assert.throws(() => validateSurprise({ lat: 100, lng: 110 }), /Koordinat/)
+  assert.throws(() => validateSurprise({ session_id: 'x' }), /session_id/)
 })

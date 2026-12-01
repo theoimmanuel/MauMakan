@@ -1,21 +1,18 @@
 import { sendJson } from '../utils/http.js'
-import { validateNext, validateRecommendationRequest, validateSurprise } from '../validators/recommendation.validator.js'
+import { validateSessionRequest, validateSurprise } from '../validators/recommendation.validator.js'
 
 export function createRecommendationController(recommendationService) {
   return {
     async create(request, response) {
-      const input = validateRecommendationRequest(request.body)
-      const { sessionId, places, alternatives } = await recommendationService.recommend(request.user, input)
-      sendJson(response, 200, { session_id: sessionId, places, alternatives })
+      sendJson(response, 200, await recommendationService.recommend(request.user, validateSessionRequest(request.body)))
     },
 
-    async next(request, response) {
-      sendJson(response, 200, await recommendationService.next(request.user, validateNext(request.body)))
+    async more(request, response) {
+      sendJson(response, 200, await recommendationService.more(request.user, validateSessionRequest(request.body)))
     },
 
     async surprise(request, response) {
-      const { sessionId, ...result } = await recommendationService.surprise(request.user, validateSurprise(request.body))
-      sendJson(response, 200, { session_id: sessionId, ...result })
+      sendJson(response, 200, await recommendationService.surprise(request.user, validateSurprise(request.body)))
     },
   }
 }
