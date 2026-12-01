@@ -42,12 +42,13 @@ CREATE TABLE foods (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name        VARCHAR(150) NOT NULL,
     category    VARCHAR(100),      -- mis. "nasi", "mie", "dessert"
-    mood_tag    VARCHAR(100),      -- mis. "pedas", "hangat", "ringan"
     price_min   INTEGER,
     price_max   INTEGER,
     image_url   VARCHAR(255),
     description TEXT,
-    created_at  TIMESTAMP NOT NULL DEFAULT NOW()
+    created_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+    food_type   VARCHAR(20) CHECK (food_type IN ('makanan_berat', 'cemilan', 'minuman', 'dessert')), -- migrasi 006
+    mood_tags   TEXT[] NOT NULL DEFAULT '{}' -- migrasi 006: pedas, manis, gurih, berkuah, segar, crispy
 );
 
 -- ---------------------------------------------------------
@@ -64,12 +65,29 @@ CREATE TABLE places (
     source           TEXT, -- migrasi 007: 'osm' untuk data OpenStreetMap
     external_id      TEXT, -- migrasi 007: '<type>/<id>' di sumber
     category         TEXT, -- migrasi 007: amenity OSM
-    cuisine          TEXT  -- migrasi 007: tag cuisine OSM apa adanya
+    cuisine          TEXT, -- migrasi 007: tag cuisine OSM apa adanya
+    -- migrasi 008: enrichment (CSV); kosong bila tidak diketahui
+    food_types       TEXT[] NOT NULL DEFAULT '{}'
+        CHECK (food_types <@ ARRAY['makanan_berat', 'cemilan', 'minuman', 'dessert']::TEXT[]),
+    mood_tags        TEXT[] NOT NULL DEFAULT '{}'
+        CHECK (mood_tags <@ ARRAY['pedas', 'manis', 'gurih', 'berkuah', 'segar', 'crispy']::TEXT[]),
+    price_min        INTEGER CHECK (price_min >= 0), -- Rupiah per orang
+    price_max        INTEGER CHECK (price_max >= 0),
+    menu_utama       TEXT,
+    suasana          TEXT,
+    cocok_untuk      TEXT,
+    description_text TEXT, -- teks yang di-embed (src/ai/placeText.js)
+    -- migrasi 009: embedding (npm run embed:places)
+    embedding            REAL[],
+    embedding_model      TEXT,
+    embedding_updated_at TIMESTAMPTZ,
+    CONSTRAINT places_price_range_check CHECK (price_min IS NULL OR price_max IS NULL OR price_min <= price_max)
 );
 
 -- ---------------------------------------------------------
 CREATE UNIQUE INDEX places_google_place_id_unique ON places (google_place_id);
 CREATE UNIQUE INDEX places_source_external_id_unique ON places (source, external_id); -- migrasi 007
+CREATE INDEX places_coordinates ON places (latitude, longitude); -- migrasi 008
 
 -- FOOD_PLACES (junction: makanan tersedia di tempat mana, harga berapa)
 -- ---------------------------------------------------------
@@ -89,11 +107,14 @@ CREATE TABLE sessions (
     user_id       UUID REFERENCES users(id) ON DELETE SET NULL, -- nullable utk guest
     budget_min    INTEGER,
     budget_max    INTEGER,
-    food_type     VARCHAR(100),
-    mood          VARCHAR(100),
+    food_type     VARCHAR(100),     -- makanan_berat | cemilan | minuman | dessert
+    mood          TEXT[],           -- migrasi 006: daftar mood (pedas, manis, gurih, berkuah, segar, crispy)
     location_lat  DOUBLE PRECISION,
     location_lng  DOUBLE PRECISION,
-    created_at    TIMESTAMP NOT NULL DEFAULT NOW()
+    created_at    TIMESTAMP NOT NULL DEFAULT NOW(),
+    radius_km     SMALLINT CHECK (radius_km BETWEEN 1 AND 10), -- migrasi 006
+    mode          VARCHAR(10) NOT NULL DEFAULT 'search' CHECK (mode IN ('search', 'surprise')), -- migrasi 010
+    query_text    TEXT CHECK (char_length(query_text) <= 200) -- migrasi 010: teks bebas pengguna
 );
 
 -- ---------------------------------------------------------
@@ -139,33 +160,25 @@ CREATE UNIQUE INDEX history_session_place_unique ON history (session_id, place_i
     WHERE session_id IS NOT NULL AND place_id IS NOT NULL;
 
 -- ---------------------------------------------------------
--- RECOMMENDATION_ITEMS (hasil rekomendasi per sesi, urut skor; migrasi 003)
+-- RECOMMENDATION_ITEMS (hasil rekomendasi per sesi, urut skor; migrasi 003, 011)
 -- ---------------------------------------------------------
 CREATE TABLE recommendation_items (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id      UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    google_place_id VARCHAR(255) NOT NULL,
+    google_place_id VARCHAR(255), -- data lama sebelum OSM; baris baru NULL
     rank            SMALLINT NOT NULL CHECK (rank >= 1),
     score           NUMERIC(5, 2) NOT NULL CHECK (score BETWEEN 0 AND 100),
     score_breakdown JSONB NOT NULL,
-    reason          TEXT NOT NULL,
     action          VARCHAR(10) CHECK (action IN ('like', 'skip')), -- NULL sampai ada feedback
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    tags            TEXT[] NOT NULL DEFAULT '{}', -- migrasi 005: tag turunan MauMakan
+    place_id        UUID NOT NULL REFERENCES places(id) ON DELETE CASCADE, -- migrasi 011
+    role            VARCHAR(10) NOT NULL CHECK (role IN ('top', 'alt', 'surprise')), -- migrasi 011
+    shown_at        TIMESTAMPTZ, -- migrasi 011: kapan dikirim ke frontend
     UNIQUE (session_id, rank),
     UNIQUE (session_id, google_place_id)
 );
-
--- ---------------------------------------------------------
--- USER_TASTE_PROFILES (bobot selera per tag, dipelajari dari Like/Skip; migrasi 005)
--- ---------------------------------------------------------
-CREATE TABLE user_taste_profiles (
-    user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    tag        VARCHAR(100) NOT NULL,
-    weight     DOUBLE PRECISION NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (user_id, tag)
-);
+CREATE UNIQUE INDEX recommendation_items_session_place_unique ON recommendation_items (session_id, place_id);
+CREATE INDEX recommendation_items_place ON recommendation_items (place_id);
 
 -- ---------------------------------------------------------
 -- Index tambahan untuk query yang sering dipakai

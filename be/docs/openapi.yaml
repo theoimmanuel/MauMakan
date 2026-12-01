@@ -3,21 +3,21 @@ info:
   title: MauMakan API
   version: 1.0.0
   description: |
-    Backend MauMakan: autentikasi (akun dan guest), preferensi makan, rekomendasi tempat makan
-    dari Google Places dengan skor dan alasan, Like/Skip, riwayat, favorit, personalisasi,
-    "Bukan ini", dan Surprise Me.
+    Backend MauMakan: autentikasi (akun dan guest), preferensi makan (chip + teks bebas), rekomendasi
+    tempat makan di DIY dari data OpenStreetMap dengan skor berbobot (kemiripan makna lewat model
+    embedding, jarak, budget, chip), Like/Skip untuk evaluasi, riwayat, favorit, dan Surprise Me.
+    Tanpa alasan rekomendasi dan tanpa personalisasi per pengguna.
 
     Semua respons berupa JSON (kecuali 204). Error selalu berbentuk `{ "message": "..." }`.
     Request dengan body wajib memakai `Content-Type: application/json` dan maksimal 16 KB.
     Browser hanya diizinkan dari `FRONTEND_ORIGIN` (CORS).
 
     Rate limit per IP per menit (proses tunggal): 30 untuk register/login/guest (berbagi kuota),
-    30 masing-masing untuk `/sessions`, `/recommendations` + `/recommendations/surprise`, dan GET
-    riwayat/favorit; 120 untuk Like/Skip, "Bukan ini", pilihan akhir, dan perubahan favorit.
-    Melewati batas → 429 dengan header `Retry-After`.
+    30 untuk `/sessions`, 10 untuk `/recommendations*` (berbagi kuota; embedding memakai CPU), dan
+    120 untuk Like/Skip, riwayat, favorit, dan statistik. Melewati batas → 429 dengan header `Retry-After`.
 
-    Database hanya menyimpan Google Place ID. Nama, alamat, dan konten Google lain diambil baru
-    dari Google setiap permintaan.
+    Data tempat © OpenStreetMap contributors (ODbL), diperkaya data tim. `maps_url` hanya tautan
+    Google Maps dari koordinat (tanpa API key). Teks bebas pengguna tidak pernah dicatat ke log.
 servers:
   - url: http://localhost:3000
     description: Pengembangan lokal
@@ -33,21 +33,21 @@ paths:
   /health:
     get:
       tags: [Sistem]
-      summary: Cek server dan koneksi database
-      description: Dipakai sebagai health check deployment. Tidak membutuhkan login.
+      summary: Cek server, koneksi database, dan status model embedding
+      description: Dipakai sebagai health check deployment. Tidak membutuhkan login. Model yang belum siap tidak membuat server tidak sehat.
       responses:
         '200':
           description: Server dan database sehat.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Health' }
-              example: { status: ok, database: ok }
+              example: { status: ok, database: ok, model: ready }
         '503':
           description: Database tidak terjangkau.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Health' }
-              example: { status: error, database: unreachable }
+              example: { status: error, database: unreachable, model: ready }
 
   /auth/register:
     post:
@@ -161,9 +161,11 @@ paths:
       tags: [Preferensi]
       summary: Simpan satu input preferensi dan lokasi
       description: |
-        Mode `preference` (default) wajib punya lokasi: koordinat browser `{ lat, lng }` atau teks
-        yang diubah menjadi koordinat lewat Google Places. Mode `surprise` tidak menerima preferensi
-        dan lokasinya opsional.
+        Mode `search` (default) wajib punya lokasi (`lat` + `lng`, atau `location_text`) dan wajib
+        punya `mood` atau `query_text`. Slider yang tidak disentuh dikirim `null` (`budget_max`,
+        `radius_km`), sehingga angka di teks bebas ("di bawah 25rb", "2 km") yang dipakai.
+        `location_text` diubah menjadi koordinat lewat daftar titik populer lalu Nominatim
+        (OpenStreetMap, dibatasi ke DIY). Mode `surprise`: semuanya opsional, preferensi diabaikan.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -171,10 +173,10 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/SessionInput' }
             examples:
-              koordinat:
-                value: { budget_min: 10000, budget_max: 25000, food_type: pedas, mood: santai, location: { lat: -7.7829, lng: 110.3671 } }
+              lengkap:
+                value: { mode: search, budget_max: 25000, food_type: makanan_berat, mood: [berkuah, gurih], query_text: 'capek habis kuliah, pengen yang hangat', radius_km: 3, lat: -7.77, lng: 110.37, location_text: null }
               teks:
-                value: { budget_max: 20000, location: Sleman, Yogyakarta }
+                value: { query_text: 'ngopi sambil nugas, maks 30rb', budget_max: null, radius_km: null, location_text: UGM }
               surprise:
                 value: { mode: surprise }
       responses:
@@ -184,123 +186,102 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [session]
+                required: [session_id]
                 properties:
-                  session: { $ref: '#/components/schemas/Session' }
+                  session_id: { type: string, format: uuid }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '422':
-          description: Lokasi teks tidak ditemukan.
+          description: Lokasi teks tidak ditemukan di DIY.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
-        '502': { $ref: '#/components/responses/GoogleFailed' }
-        '503': { $ref: '#/components/responses/GoogleUnavailable' }
-        '504': { $ref: '#/components/responses/GoogleTimeout' }
+        '503':
+          description: Layanan pencarian lokasi (Nominatim) tidak bisa dihubungi. Pakai GPS.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /recommendations:
     post:
       tags: [Rekomendasi]
-      summary: Rekomendasi tempat makan untuk sebuah sesi
+      summary: Top 5 + alternatif untuk sesi pencarian
       description: |
-        Maksimal 20 kandidat dari Google Places (bias lokasi 5 km di koordinat sesi) digabung dengan
-        menu lokal, diberi skor (budget, jarak, selera, rating, mood, profil selera) dan alasan, lalu
-        semuanya disimpan per sesi. `places` berisi Top 5 dan `alternatives` sisanya; frontend
-        memakai `alternatives` untuk "Bukan ini". Mencari ulang sesi yang sama menggantikan hasil
-        sebelumnya, kecuali sudah ada Like/Skip (409).
-
-        Jalur lama `{ location: "teks" }` membuat sesi preferensi baru tanpa preferensi.
+        Alur: teks bebas → regex (budget, radius, kata dikecualikan) → kandidat dalam radius (harga
+        ≤ budget × 1,3; tempat tanpa harga tetap ikut) → kemiripan makna (embedding) → skor berbobot
+        → 20 teratas disimpan. Respons memuat peringkat 1–5 (`top`) dan 6–10 (`alternatives`).
+        Kandidat < 5 → radius × 1,5 dan budget + 20% bertahap (maks 3 kali), `relaxed: true`.
+        Bila model embedding tidak tersedia, skor dihitung tanpa kemiripan makna.
+        Permintaan ulang untuk sesi yang sama mengembalikan hasil tersimpan (tanpa menghitung ulang).
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              oneOf:
-                - type: object
-                  required: [session_id]
-                  properties:
-                    session_id: { type: string, format: uuid }
-                - type: object
-                  required: [location]
-                  properties:
-                    location: { type: string, minLength: 1, maxLength: 200 }
-            example: { session_id: 3f9fac2e-69bb-4c60-88c9-e70cf2e11c5a }
+            schema: { $ref: '#/components/schemas/SessionRef' }
       responses:
         '200':
-          description: Hasil diurutkan dari skor tertinggi.
+          description: Hasil rekomendasi.
           content:
             application/json:
               schema:
                 type: object
-                required: [session_id, places, alternatives]
+                required: [session_id, understood, relaxed, top, alternatives]
                 properties:
                   session_id: { type: string, format: uuid }
-                  places:
+                  understood:
+                    type: object
+                    description: Nilai yang dipakai (slider menang atas teks; radius bawaan 3 km).
+                    required: [budget_max, radius_km, exclude_terms]
+                    properties:
+                      budget_max: { type: [integer, 'null'] }
+                      radius_km: { type: number }
+                      exclude_terms: { type: array, items: { type: string } }
+                  relaxed: { type: boolean, description: Radius/budget sempat dilonggarkan agar ada hasil. }
+                  top:
                     type: array
                     maxItems: 5
-                    items: { $ref: '#/components/schemas/RecommendedPlace' }
+                    items: { $ref: '#/components/schemas/Item' }
                   alternatives:
                     type: array
-                    maxItems: 15
-                    items: { $ref: '#/components/schemas/RecommendedPlace' }
+                    maxItems: 5
+                    items: { $ref: '#/components/schemas/Item' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Sesi ini sudah punya Like/Skip; buat sesi baru untuk mencari ulang.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
         '422':
-          description: Sesi tanpa lokasi, atau lokasi teks tidak ditemukan.
+          description: Sesi mode surprise (pakai /recommendations/surprise) atau sesi tanpa lokasi.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
-        '502': { $ref: '#/components/responses/GoogleFailed' }
-        '503': { $ref: '#/components/responses/GoogleUnavailable' }
-        '504': { $ref: '#/components/responses/GoogleTimeout' }
 
-  /recommendations/next:
+  /recommendations/more:
     post:
       tags: [Rekomendasi]
-      summary: '"Bukan ini": tolak tempat dan ambil alternatif berikutnya'
-      description: |
-        Mencatat Skip untuk tempat yang ditolak (ikut memperbarui profil selera), lalu memilih item
-        berikutnya dari hasil tersimpan sesi itu tanpa memanggil Google. Diutamakan yang jenisnya
-        berbeda dari tempat yang ditolak. Data tampilan tempat diambil frontend dari respons
-        `POST /recommendations` (`places`/`alternatives`) dengan mencocokkan `id`.
+      summary: 5 item berikutnya dari daftar tersimpan
+      description: Diambil dari 20 item yang tersimpan untuk sesi itu, tanpa menghitung ulang. `items` kosong bila habis.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/PlaceInSession' }
+            schema: { $ref: '#/components/schemas/SessionRef' }
       responses:
         '200':
-          description: Alternatif berikutnya, atau `next` null jika sudah habis.
+          description: Item berikutnya.
           content:
             application/json:
               schema:
                 type: object
-                required: [rejected, next, remaining]
+                required: [items, remaining]
                 properties:
-                  rejected: { type: string, description: Google Place ID yang ditolak. }
-                  next:
-                    oneOf:
-                      - type: 'null'
-                      - type: object
-                        required: [id, rank, score, reason, scoreBreakdown, tags]
-                        properties:
-                          id: { type: string, description: Google Place ID. }
-                          rank: { type: integer, minimum: 1 }
-                          score: { type: number, minimum: 0, maximum: 100 }
-                          reason: { type: string }
-                          scoreBreakdown: { $ref: '#/components/schemas/ScoreBreakdown' }
-                          tags: { $ref: '#/components/schemas/Tags' }
-                  remaining: { type: integer, minimum: 0, description: Jumlah alternatif lain yang belum diberi feedback. }
+                  items:
+                    type: array
+                    maxItems: 5
+                    items: { $ref: '#/components/schemas/Item' }
+                  remaining: { type: integer, minimum: 0, description: Sisa item yang belum dikirim. }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -309,11 +290,11 @@ paths:
   /recommendations/surprise:
     post:
       tags: [Rekomendasi]
-      summary: Surprise Me
+      summary: Surprise Me — satu tempat acak tanpa preferensi
       description: |
-        Tidak memakai preferensi sesi. Sesi dengan lokasi → tempat dipilih acak berbobot skor dari
-        Top 10 (hasil juga disimpan seperti `/recommendations`). Sesi tanpa lokasi → makanan dipilih
-        acak berbobot profil selera dari katalog lokal, tanpa Google.
+        Dengan lokasi (`lat`/`lng`, atau lokasi sesi): acak berbobot 1/(1 + jarak km) dalam radius
+        sesi atau 5 km. Tanpa lokasi: acak dari tempat yang sudah diperkaya. Tanpa `session_id`,
+        sesi surprise baru dibuat agar item bisa di-Like/Skip. Dalam satu sesi tempat tidak diulang.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -321,68 +302,46 @@ paths:
           application/json:
             schema:
               type: object
-              required: [session_id]
               properties:
                 session_id: { type: string, format: uuid }
+                lat: { type: number, minimum: -90, maximum: 90 }
+                lng: { type: number, minimum: -180, maximum: 180 }
+            example: { lat: -7.77, lng: 110.37 }
       responses:
         '200':
-          description: Satu pilihan acak.
+          description: Satu tempat.
           content:
             application/json:
               schema:
                 type: object
-                required: [session_id, kind, place, food, alternatives]
+                required: [session_id, item]
                 properties:
                   session_id: { type: string, format: uuid }
-                  kind: { type: string, enum: [place, food] }
-                  place:
-                    oneOf:
-                      - type: 'null'
-                      - { $ref: '#/components/schemas/RecommendedPlace' }
-                  food:
-                    oneOf:
-                      - type: 'null'
-                      - { $ref: '#/components/schemas/SurpriseFood' }
-                  alternatives:
-                    type: array
-                    items: { $ref: '#/components/schemas/RecommendedPlace' }
+                  item: { $ref: '#/components/schemas/Item' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409':
-          description: Sesi ini sudah punya Like/Skip.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
-        '502': { $ref: '#/components/responses/GoogleFailed' }
-        '503': { $ref: '#/components/responses/GoogleUnavailable' }
-        '504': { $ref: '#/components/responses/GoogleTimeout' }
 
   /swipes:
     post:
       tags: [Umpan balik]
-      summary: Like atau Skip sebuah tempat
-      description: |
-        Hanya untuk tempat yang direkomendasikan di sesi milik pemanggil. Disimpan di `swipes` dan
-        `recommendation_items.action`, serta memperbarui profil selera. Mengganti pilihan memperbarui
-        baris yang sama.
+      summary: Like atau Skip satu item rekomendasi
+      description: Untuk evaluasi (persentase Like di Top 5), tidak membentuk profil selera. Mengulang mengganti pilihan sebelumnya.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              allOf:
-                - { $ref: '#/components/schemas/PlaceInSession' }
-                - type: object
-                  required: [action]
-                  properties:
-                    action: { type: string, enum: [like, skip], description: Tidak membedakan huruf besar-kecil. }
-            example: { session_id: 3f9fac2e-69bb-4c60-88c9-e70cf2e11c5a, google_place_id: ChIJN1t_tDeuEmsRUsoyG83frY4, action: like }
+              type: object
+              required: [item_id, action]
+              properties:
+                item_id: { type: string, format: uuid }
+                action: { type: string, enum: [like, skip] }
       responses:
         '200':
-          description: Like/Skip tersimpan.
+          description: Tersimpan.
           content:
             application/json:
               schema:
@@ -391,12 +350,11 @@ paths:
                 properties:
                   swipe:
                     type: object
-                    required: [session_id, google_place_id, action, tags, created_at]
+                    required: [item_id, place_id, action, created_at]
                     properties:
-                      session_id: { type: string, format: uuid }
-                      google_place_id: { type: string }
+                      item_id: { type: string, format: uuid }
+                      place_id: { type: string, format: uuid }
                       action: { type: string, enum: [like, skip] }
-                      tags: { $ref: '#/components/schemas/Tags' }
                       created_at: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -407,7 +365,7 @@ paths:
     get:
       tags: [Umpan balik]
       summary: Riwayat Like/Skip dan pilihan akhir milik user
-      description: Terbaru dulu. Nama dan alamat diambil dari Google Place Details; jika gagal untuk satu tempat, item tetap dikirim dengan `name`/`address` null.
+      description: Terbaru dulu, dengan data tempat dari database sendiri.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
@@ -433,13 +391,17 @@ paths:
     post:
       tags: [Umpan balik]
       summary: Catat tempat yang akhirnya dipilih
-      description: Misalnya saat user membuka Google Maps. Harus tempat dari rekomendasi sesi itu; sekali per tempat per sesi (mengulang hanya memperbarui waktunya).
+      description: Misalnya saat user membuka rute. Harus item rekomendasi milik user; sekali per tempat per sesi (mengulang hanya memperbarui waktunya).
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/PlaceInSession' }
+            schema:
+              type: object
+              required: [item_id]
+              properties:
+                item_id: { type: string, format: uuid }
       responses:
         '201':
           description: Pilihan tercatat.
@@ -451,10 +413,10 @@ paths:
                 properties:
                   history:
                     type: object
-                    required: [session_id, google_place_id, action, created_at]
+                    required: [item_id, place_id, action, created_at]
                     properties:
-                      session_id: { type: string, format: uuid }
-                      google_place_id: { type: string }
+                      item_id: { type: string, format: uuid }
+                      place_id: { type: string, format: uuid }
                       action: { type: string, enum: [chosen] }
                       created_at: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -469,7 +431,7 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         '200':
-          description: Terbaru dulu.
+          description: Favorit, terbaru dulu.
           content:
             application/json:
               schema:
@@ -479,18 +441,17 @@ paths:
                   favorites:
                     type: array
                     items:
-                      allOf:
-                        - { $ref: '#/components/schemas/PlaceDisplay' }
-                        - type: object
-                          required: [created_at]
-                          properties:
-                            created_at: { type: string, format: date-time }
+                      type: object
+                      required: [place, maps_url, created_at]
+                      properties:
+                        place: { $ref: '#/components/schemas/Place' }
+                        maps_url: { type: [string, 'null'] }
+                        created_at: { type: string, format: date-time }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
     post:
       tags: [Umpan balik]
-      summary: Tambah favorit
-      description: Hanya untuk tempat yang pernah muncul di rekomendasi.
+      summary: Simpan tempat ke favorit
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -498,31 +459,57 @@ paths:
           application/json:
             schema:
               type: object
-              required: [google_place_id]
+              required: [place_id]
               properties:
-                google_place_id: { $ref: '#/components/schemas/GooglePlaceId' }
+                place_id: { type: string, format: uuid }
       responses:
-        '201': { $ref: '#/components/responses/Favorite' }
         '200': { $ref: '#/components/responses/Favorite' }
+        '201': { $ref: '#/components/responses/Favorite' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
 
-  /favorites/{google_place_id}:
+  /favorites/{place_id}:
     delete:
       tags: [Umpan balik]
-      summary: Hapus favorit
-      description: Idempoten; menghapus favorit yang tidak ada tetap 204. Hanya favorit milik pemanggil yang terhapus.
+      summary: Hapus tempat dari favorit
+      description: Idempoten; favorit yang tidak ada (atau milik orang lain) tidak mengubah apa pun.
       security: [{ bearerAuth: [] }]
       parameters:
-        - name: google_place_id
-          in: path
-          required: true
-          schema: { $ref: '#/components/schemas/GooglePlaceId' }
+        - { name: place_id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
-        '204': { description: Favorit dihapus (atau memang tidak ada). }
+        '204': { description: Terhapus (atau memang tidak ada). }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /stats:
+    get:
+      tags: [Umpan balik]
+      summary: Statistik aktivitas user untuk halaman Profil
+      description: Hitungan dari database, dan mood terbanyak pada tempat yang di-Like (hanya untuk julukan; tidak memengaruhi rekomendasi).
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Statistik user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stats]
+                properties:
+                  stats:
+                    type: object
+                    required: [liked, skipped, chosen, favorites, top_mood]
+                    properties:
+                      liked: { type: integer, minimum: 0 }
+                      skipped: { type: integer, minimum: 0 }
+                      chosen: { type: integer, minimum: 0, description: Tempat yang akhirnya dipilih (POST /history). }
+                      favorites: { type: integer, minimum: 0 }
+                      top_mood:
+                        type: [string, 'null']
+                        enum: [pedas, manis, gurih, berkuah, segar, crispy, null]
         '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
 
@@ -555,10 +542,10 @@ components:
             properties:
               favorite:
                 type: object
-                required: [id, placeId]
+                required: [place, maps_url]
                 properties:
-                  id: { type: string, description: Google Place ID. }
-                  placeId: { type: string, format: uuid }
+                  place: { $ref: '#/components/schemas/Place' }
+                  maps_url: { type: [string, 'null'] }
     BadRequest:
       description: Input tidak valid atau JSON rusak.
       content:
@@ -570,7 +557,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     NotFound:
-      description: Sesi atau tempat tidak ditemukan, atau bukan milik pemanggil.
+      description: Sesi, item, atau tempat tidak ditemukan, atau bukan milik pemanggil.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -593,21 +580,6 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
-    GoogleFailed:
-      description: Google Places gagal atau mengembalikan data tidak valid.
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/Error' }
-    GoogleUnavailable:
-      description: GOOGLE_PLACES_API_KEY belum dikonfigurasi, atau kuota Google habis.
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/Error' }
-    GoogleTimeout:
-      description: Google Places tidak menjawab dalam 10 detik.
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/Error' }
 
   schemas:
     Error:
@@ -622,10 +594,11 @@ components:
         message: { type: string }
     Health:
       type: object
-      required: [status, database]
+      required: [status, database, model]
       properties:
         status: { type: string, enum: [ok, error] }
         database: { type: string, enum: [ok, unreachable] }
+        model: { type: string, enum: [idle, loading, ready, error, disabled], description: Status model embedding. }
     User:
       type: object
       required: [id, name, email, is_guest, created_at]
@@ -635,142 +608,69 @@ components:
         email: { type: [string, 'null'], description: null untuk guest. }
         is_guest: { type: boolean }
         created_at: { type: string, format: date-time }
-    GooglePlaceId:
-      type: string
-      pattern: '^[A-Za-z0-9_-]{1,255}$'
-    Coordinates:
-      type: object
-      required: [lat, lng]
-      properties:
-        lat: { type: number, minimum: -90, maximum: 90 }
-        lng: { type: number, minimum: -180, maximum: 180 }
-    Tags:
-      type: array
-      description: Tag buatan MauMakan, mis. taste:pedas, category:ayam, price:murah.
-      items: { type: string }
     SessionInput:
       type: object
       properties:
-        mode: { type: string, enum: [preference, surprise], default: preference }
-        budget_min: { type: integer, minimum: 0, maximum: 1000000 }
-        budget_max: { type: integer, minimum: 0, maximum: 1000000, description: Harus ≥ budget_min. }
-        food_type: { type: string, enum: [pedas, manis, berat, ringan], description: 'Label frontend ("Pedas") juga diterima.' }
-        mood: { type: string, enum: [laper_banget, pengen_unik, santai], description: 'Label frontend ("Laper Banget") juga diterima.' }
-        location:
-          description: Wajib pada mode preference.
-          oneOf:
-            - { $ref: '#/components/schemas/Coordinates' }
-            - { type: string, minLength: 1, maxLength: 200 }
-    Session:
+        mode: { type: string, enum: [search, surprise], default: search }
+        budget_max: { type: [integer, 'null'], minimum: 0, maximum: 1000000, description: null = slider tidak disentuh atau "Rp 200.000+". }
+        food_type: { type: [string, 'null'], enum: [makanan_berat, cemilan, minuman, dessert, null] }
+        mood:
+          type: [array, 'null']
+          maxItems: 6
+          items: { type: string, enum: [pedas, manis, gurih, berkuah, segar, crispy] }
+        query_text: { type: [string, 'null'], maxLength: 200, description: Teks bebas "Ceritain maunya apa". }
+        radius_km: { type: [integer, 'null'], minimum: 1, maximum: 10, description: null = slider tidak disentuh. }
+        lat: { type: [number, 'null'], minimum: -90, maximum: 90 }
+        lng: { type: [number, 'null'], minimum: -180, maximum: 180 }
+        location_text: { type: [string, 'null'], maxLength: 200 }
+    SessionRef:
       type: object
-      required: [id, user_id, mode, budget_min, budget_max, food_type, mood, location, created_at]
-      properties:
-        id: { type: string, format: uuid }
-        user_id: { type: string, format: uuid }
-        mode: { type: string, enum: [preference, surprise] }
-        budget_min: { type: [integer, 'null'] }
-        budget_max: { type: [integer, 'null'] }
-        food_type: { type: [string, 'null'], enum: [pedas, manis, berat, ringan, null] }
-        mood: { type: [string, 'null'], enum: [laper_banget, pengen_unik, santai, null] }
-        location:
-          oneOf:
-            - type: 'null'
-            - { $ref: '#/components/schemas/Coordinates' }
-        created_at: { type: string, format: date-time }
-    PlaceInSession:
-      type: object
-      required: [session_id, google_place_id]
+      required: [session_id]
       properties:
         session_id: { type: string, format: uuid }
-        google_place_id: { $ref: '#/components/schemas/GooglePlaceId' }
-    Food:
+    Place:
       type: object
-      required: [id, name, category, mood_tag, price, price_min, price_max]
+      required: [id, name, category, cuisine, address, lat, lng, food_types, mood_tags, price_min, price_max]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        category: { type: [string, 'null'] }
-        mood_tag: { type: [string, 'null'] }
-        price: { type: [integer, 'null'], description: Harga di tempat ini (food_places.price). }
-        price_min: { type: [integer, 'null'], description: Kisaran umum dari katalog foods. }
-        price_max: { type: [integer, 'null'] }
-    SurpriseFood:
-      type: object
-      required: [id, name, category, mood_tag, price_min, price_max, tags, reason]
-      properties:
-        id: { type: string, format: uuid }
-        name: { type: string }
-        category: { type: [string, 'null'] }
-        mood_tag: { type: [string, 'null'] }
-        price_min: { type: [integer, 'null'] }
-        price_max: { type: [integer, 'null'] }
-        description: { type: [string, 'null'] }
-        tags: { $ref: '#/components/schemas/Tags' }
-        reason: { type: string }
-    ScoreBreakdown:
-      type: object
-      description: Nilai 0–1 per komponen. Bobot ada di src/ai/scoring.js; 0,5 = netral (tidak ada data atau preferensi).
-      required: [budget, distance, taste, rating, mood, profile]
-      properties:
-        budget: { type: number, minimum: 0, maximum: 1 }
-        distance: { type: number, minimum: 0, maximum: 1 }
-        taste: { type: number, minimum: 0, maximum: 1 }
-        rating: { type: number, minimum: 0, maximum: 1 }
-        mood: { type: number, minimum: 0, maximum: 1 }
-        profile: { type: number, minimum: 0, maximum: 1 }
-    RecommendedPlace:
-      type: object
-      required: [id, placeId, rank, score, scoreBreakdown, tags, reason, name, address, coordinates, distanceMeters, category, rating, userRatingCount, priceLevel, googleMapsUri, attributions, foods]
-      properties:
-        id: { type: string, description: Google Place ID. }
-        placeId: { type: string, format: uuid, description: ID lokal di tabel places. }
-        rank: { type: integer, minimum: 1 }
-        score: { type: number, minimum: 0, maximum: 100 }
-        scoreBreakdown: { $ref: '#/components/schemas/ScoreBreakdown' }
-        tags: { $ref: '#/components/schemas/Tags' }
-        reason: { type: string, example: 'Direkomendasikan karena harganya masuk budget (Rp 15.000) dan jaraknya dekat, 350 m dari lokasimu.' }
-        name: { type: string }
+        category: { type: [string, 'null'], description: 'amenity OSM: restaurant, cafe, fast_food, food_court.' }
+        cuisine: { type: [string, 'null'], description: Tag cuisine OSM apa adanya. }
         address: { type: [string, 'null'] }
-        coordinates:
-          oneOf:
-            - type: 'null'
-            - { $ref: '#/components/schemas/Coordinates' }
-        distanceMeters: { type: [integer, 'null'] }
-        category: { type: [string, 'null'] }
-        rating: { type: [number, 'null'] }
-        userRatingCount: { type: [integer, 'null'] }
-        priceLevel: { type: [string, 'null'], example: PRICE_LEVEL_MODERATE }
-        googleMapsUri: { type: [string, 'null'] }
-        attributions:
+        lat: { type: number }
+        lng: { type: number }
+        food_types: { type: array, items: { type: string, enum: [makanan_berat, cemilan, minuman, dessert] } }
+        mood_tags: { type: array, items: { type: string, enum: [pedas, manis, gurih, berkuah, segar, crispy] } }
+        price_min: { type: [integer, 'null'], description: Rupiah per orang; null bila belum tercatat. }
+        price_max: { type: [integer, 'null'] }
+    Item:
+      type: object
+      description: Satu item rekomendasi. Tidak ada field alasan.
+      required: [item_id, role, rank, match_percent, distance_m, maps_url, place, menu]
+      properties:
+        item_id: { type: string, format: uuid, description: Dipakai untuk Like/Skip dan pilihan akhir. }
+        role: { type: string, enum: [top, alt, surprise] }
+        rank: { type: integer, minimum: 1 }
+        match_percent: { type: [integer, 'null'], minimum: 0, maximum: 100, description: Skor backend dibulatkan; null untuk Surprise Me. }
+        distance_m: { type: [integer, 'null'] }
+        maps_url: { type: [string, 'null'], description: 'https://www.google.com/maps/search/?api=1&query=<lat>,<lng>' }
+        place: { $ref: '#/components/schemas/Place' }
+        menu:
           type: array
-          description: Atribusi penyedia dari Google; wajib ditampilkan.
+          description: Menu lokal (foods + food_places); boleh kosong.
           items:
             type: object
+            required: [food_id, name, price]
             properties:
-              provider: { type: string }
-              providerUri: { type: string }
-        foods:
-          type: array
-          items: { $ref: '#/components/schemas/Food' }
-    PlaceDisplay:
-      type: object
-      required: [id, placeId, name, address, coordinates, googleMapsUri]
-      properties:
-        id: { type: string, description: Google Place ID. }
-        placeId: { type: string, format: uuid }
-        name: { type: [string, 'null'], description: null jika Google gagal/tidak mengenal tempat. }
-        address: { type: [string, 'null'] }
-        coordinates:
-          oneOf:
-            - type: 'null'
-            - { $ref: '#/components/schemas/Coordinates' }
-        googleMapsUri: { type: [string, 'null'] }
+              food_id: { type: string, format: uuid }
+              name: { type: string }
+              price: { type: [integer, 'null'] }
     HistoryItem:
-      allOf:
-        - { $ref: '#/components/schemas/PlaceDisplay' }
-        - type: object
-          required: [action, session_id, created_at]
-          properties:
-            action: { type: string, enum: [like, skip, chosen] }
-            session_id: { type: [string, 'null'], format: uuid }
-            created_at: { type: string, format: date-time }
+      type: object
+      required: [place, maps_url, action, session_id, created_at]
+      properties:
+        place: { $ref: '#/components/schemas/Place' }
+        maps_url: { type: [string, 'null'] }
+        action: { type: string, enum: [like, skip, chosen] }
+        session_id: { type: [string, 'null'], format: uuid }
+        created_at: { type: string, format: date-time }

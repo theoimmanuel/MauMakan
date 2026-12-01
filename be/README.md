@@ -1,6 +1,6 @@
 # MauMakan API (backend)
 
-Backend aplikasi MauMakan: akun dan guest, input preferensi makan, rekomendasi tempat makan dari Google Places dengan skor dan alasan, Like/Skip, riwayat, favorit, personalisasi, "Bukan ini", dan Surprise Me. Node.js tanpa framework (hanya `node:http` dan `pg`) dengan PostgreSQL.
+Backend aplikasi MauMakan: akun dan guest, input preferensi makan (chip dan teks bebas), rekomendasi tempat makan di DIY dari data OpenStreetMap dengan skor berbobot dan model embedding, Like/Skip (untuk evaluasi), riwayat, favorit, dan Surprise Me. Tanpa Google Places, tanpa alasan rekomendasi, dan tanpa personalisasi per pengguna. Node.js tanpa framework (`node:http`, `pg`, dan `@huggingface/transformers` untuk embedding) dengan PostgreSQL.
 
 Kontrak lengkap setiap endpoint ada di [`docs/openapi.yaml`](docs/openapi.yaml).
 
@@ -10,21 +10,28 @@ Prasyarat: Node.js 22.13+ dan PostgreSQL 16+. Dari direktori `be`:
 
 ```sh
 npm ci
-cp .env.example .env      # lalu isi DATABASE_URL (dan GOOGLE_PLACES_API_KEY bila ada)
+cp .env.example .env      # lalu isi DATABASE_URL
 createdb maumakan
 npm run migrate           # terapkan migrations/ berurutan
 npm run seed              # isi katalog makanan awal (aman diulang)
+npm run seed:osm          # impor tempat makan DIY dari OpenStreetMap (lihat di bawah)
+npm run seed:enrichment   # opsional: impor CSV enrichment tim
+npm run embed:places      # hitung vektor embedding tiap tempat (model diunduh sekali, ±130 MB)
 npm run dev               # server dengan auto-restart; produksi: npm start
-curl http://localhost:3000/health   # → 200 {"status":"ok","database":"ok"}
+curl http://localhost:3000/health   # → 200 {"status":"ok","database":"ok","model":"ready"}
 ```
 
-Frontend, di terminal lain dari direktori `fe`: `npm ci`, `cp .env.example .env` (isi `VITE_API_BASE_URL` dengan alamat API ini), lalu `npm run dev` dan buka `http://localhost:5173`.
+Frontend, di terminal lain dari direktori `fe`: `npm ci`, `cp .env.example .env` (isi `NEXT_PUBLIC_API_BASE_URL` dengan alamat API ini), lalu `npm run dev` dan buka `http://localhost:5173`.
 
 | Script | Kegunaan |
 |---|---|
 | `npm run dev` / `npm start` | Menjalankan server (dev memakai `--watch`) |
 | `npm run migrate` | Menerapkan migrasi yang belum dijalankan |
-| `npm run seed` | Menjalankan `seeds/*.seed.sql` |
+| `npm run seed` | Menjalankan `seeds/*.seed.sql` (katalog `foods`) |
+| `npm run seed:osm` | Impor tempat makan DIY dari OpenStreetMap ke `places` |
+| `npm run seed:enrichment` | Impor CSV enrichment (tag, harga, menu, suasana) ke `places` |
+| `npm run embed:places` | Susun teks deskripsi tempat dan hitung vektor embedding-nya |
+| `npm run embed:check` | Cek model embedding: dimensi dan contoh kemiripan (tanpa database) |
 | `npm run metrics` | Persentase Like dari 5 rekomendasi teratas |
 | `npm test` / `npm run test:unit` | Semua tes / tes unit saja (tanpa database) |
 
@@ -39,7 +46,10 @@ Semua variabel dibaca dan divalidasi hanya di `src/config/env.js`. Nilai yang sa
 | `PORT` | | `3000` | 1–65535 |
 | `FRONTEND_ORIGIN` | | `http://localhost:5173` | Satu-satunya origin yang diizinkan CORS; tanpa garis miring akhir |
 | `LOG_LEVEL` | | `info` | `debug`, `info`, `warn`, `error`, `silent` |
-| `GOOGLE_PLACES_API_KEY` | | kosong | Tanpa key, endpoint yang butuh Google menjawab 503; server tetap jalan |
+| `EMBEDDING_MODEL` | | `Xenova/multilingual-e5-small` | Model embedding Hugging Face (ONNX). Ganti model = jalankan ulang `npm run embed:places` |
+| `EMBEDDING_DIM` | | `384` | Dimensi vektor model (e5-small 384, e5-base 768) |
+| `MODEL_CACHE_DIR` | | `.model-cache` | Folder cache model (relatif ke `be/`); ikut disalin bila di-deploy |
+| `AI_ENABLED` | | `true` | `false` = tanpa model; skor hanya dari budget, jarak, dan chip |
 | `TEST_DATABASE_URL` | untuk tes | – | Database **khusus pengujian** (tes membuat dan menghapus schema sementara) |
 
 ## Migrasi dan seed
@@ -59,12 +69,18 @@ Aturan:
 | `002_google_places.sql` | `google_place_id` unik, `places.name` boleh kosong |
 | `003_recommendation_items.sql` | Hasil rekomendasi per sesi (urutan, skor, rincian, alasan, aksi) |
 | `004_place_feedback.sql` | `swipes`, `history`, `favorites` bisa menunjuk tempat (`place_id`) |
-| `005_user_taste_profiles.sql` | Profil selera per user dan tag per item rekomendasi |
+| `005_user_taste_profiles.sql` | Profil selera per user (dihapus lagi di 012) |
+| `006_preference_vocabulary.sql` | Kosakata chip: `sessions.mood TEXT[]`, `radius_km`; `foods.food_type`, `mood_tags` |
 | `007_osm_places.sql` | `places.source`, `external_id`, `category`, `cuisine` + unique `(source, external_id)` untuk impor OpenStreetMap |
+| `008_places_enrichment.sql` | `places.food_types`, `mood_tags`, `price_min/max`, `menu_utama`, `suasana`, `cocok_untuk`, `description_text` |
+| `009_places_embedding.sql` | `places.embedding REAL[]`, `embedding_model`, `embedding_updated_at` |
+| `010_sessions_search.sql` | `sessions.mode` (search/surprise), `query_text` (≤ 200 karakter) |
+| `011_recommendation_items_place.sql` | Item merujuk `place_id`, `role` (top/alt/surprise), `shown_at`; kolom alasan dan tag dihapus |
+| `012_drop_user_taste_profiles.sql` | Tanpa personalisasi per pengguna |
 
 **Database yang sudah ada tanpa catatan migrasi** (dibuat manual dengan `psql`) membuat `npm run migrate` berhenti dengan pesan. Pastikan skemanya setara migrasi tertentu, tandai sekali dengan `npm run migrate -- --baseline=002` (ganti nomornya), lalu jalankan `npm run migrate` seperti biasa.
 
-`npm run seed` menambahkan ±37 makanan khas dengan `category` (nasi, mie, ayam, daging, seafood, berkuah, sayur, jajanan, dessert, minuman), `mood_tag` (pedas, manis, berat, ringan; sama dengan pilihan "Tipe Makanan" di frontend), dan kisaran harga. Makanan yang namanya sudah ada tidak ditambah atau ditimpa.
+`npm run seed` menambahkan ±37 makanan khas dengan `category` (nasi, mie, ayam, daging, seafood, berkuah, sayur, jajanan, dessert, minuman), `food_type` (makanan_berat, cemilan, minuman, dessert; = "Tipe makanan" di frontend), `mood_tags` (pedas, manis, gurih, berkuah, segar, crispy; = "Mood" di frontend), dan kisaran harga. Makanan yang namanya sudah ada tidak ditambah atau ditimpa; hanya baris lama yang belum punya `food_type` (sebelum migrasi 006) yang diisi.
 
 ## Data tempat dari OpenStreetMap
 
@@ -72,7 +88,7 @@ Aturan:
 
 - Lima wilayah, satu query per wilayah, berurutan dengan jeda: Kota Yogyakarta, Sleman (termasuk Godean), Bantul, Kulon Progo, Gunungkidul. Batasnya adalah area administratif OSM `admin_level=5`; nama di OSM adalah `Kota Yogyakarta`, `Sleman`, `Bantul`, `Kulonprogo`, `Gunungkidul`. Skrip berhenti bila area tidak ditemukan tepat satu kali.
 - Elemen node/way/relation dengan `amenity` = restaurant, cafe, fast_food, food_court. Baris: `source = 'osm'`, `external_id = '<type>/<id>'`, `name`, `latitude`/`longitude` (titik node atau `center` way/relation), `category` = amenity, `cuisine` = tag cuisine apa adanya, `address` = gabungan tag `addr:*`. Elemen tanpa nama atau koordinat dilewati dan dihitung di laporan. `opening_hours` hanya dihitung karena `places` belum punya kolomnya.
-- Upsert `ON CONFLICT (source, external_id)` hanya memperbarui kolom turunan OSM di atas, dan hanya bila isinya berubah; `cuisine`/`address` yang kosong di OSM tidak menghapus isi yang sudah ada. Kolom lain (termasuk enrichment kelak) tidak disentuh. Aman dijalankan ulang.
+- Upsert `ON CONFLICT (source, external_id)` hanya memperbarui kolom turunan OSM di atas, dan hanya bila isinya berubah; `cuisine`/`address` yang kosong di OSM tidak menghapus isi yang sudah ada. Kolom lain (enrichment, embedding) tidak disentuh. Aman dijalankan ulang.
 - Respons mentah disimpan di `seeds/osm-raw-<wilayah>.json` (di-ignore git) sehingga run berikutnya tidak memanggil API. Permintaan memakai User-Agent MauMakan, timeout 180 detik, maks. 3 ulangan dengan jeda 15/30/60 detik untuk 429/5xx/timeout, lalu mirror Overpass.
 
 ```sh
@@ -82,7 +98,20 @@ npm run seed:osm -- --refresh            # abaikan cache, ambil ulang dari Overp
 npm run seed:osm -- --export-template    # tulis seeds/enrichment-template.csv dari places (source = 'osm')
 ```
 
-`seeds/enrichment-template.csv` (UTF-8 dengan BOM, bisa dibuka di Excel/Sheets) berisi `external_id,name,category,cuisine,lat,lng` dan kolom kosong `price_level,mood_tags,food_type,menu_utama,suasana,cocok_untuk` untuk diisi tim. `external_id` adalah kunci saat data diimpor kembali.
+`seeds/enrichment-template.csv` (UTF-8 dengan BOM, bisa dibuka di Excel/Sheets) berisi `external_id,name,category,cuisine,lat,lng` sebagai konteks dan kolom enrichment `food_types,mood_tags,price_min,price_max,menu_utama,suasana,cocok_untuk` untuk diisi tim (nilai yang sudah ada di database ikut diekspor). `external_id` adalah kunci saat data diimpor kembali.
+
+### Enrichment (CSV)
+
+```sh
+npm run seed:enrichment                              # baca seeds/enrichment-template.csv
+npm run seed:enrichment -- --file=seeds/batch-1.csv  # file lain
+npm run seed:enrichment -- --dry-run                 # validasi saja
+```
+
+- `food_types`: `makanan_berat`, `cemilan`, `minuman`, `dessert`; `mood_tags`: `pedas`, `manis`, `gurih`, `berkuah`, `segar`, `crispy`. Beberapa nilai dipisah titik koma (`gurih;berkuah`). Daftar ini sama dengan chip frontend (`src/config/tags.js`, dicek tes).
+- `price_min`/`price_max`: Rupiah per orang (`12000` atau `Rp 12.000`). `menu_utama`, `suasana`, `cocok_untuk`: teks bebas ≤ 500 karakter.
+- Baris yang kolom enrichment-nya kosong semua dilewati. Satu baris tidak valid = tidak ada yang ditulis (galat ditampilkan per nomor baris). Kolom OSM tidak pernah diubah; embedding tempat yang berubah dihapus agar `npm run embed:places` menghitungnya ulang.
+- **Jangan mengarang data.** Draf boleh dibantu LLM dari nama/kategori/cuisine, tetapi wajib dicek tim; bila tidak tahu, kosongkan.
 
 ### Atribusi OpenStreetMap (wajib)
 
@@ -96,8 +125,8 @@ TEST_DATABASE_URL=postgresql://localhost:5432/maumakan_test npm test   # atau ta
 npm run test:unit                                                       # tanpa database
 ```
 
-- `test/unit/`: scoring, alasan, personalisasi, pemilihan alternatif/Surprise, geo, validator, client Google (respons Google disimulasikan), config, rate limit, middleware auth, kecocokan OpenAPI dengan router, dan pemeriksaan bahwa semua SQL berparameter.
-- `test/integration/`: HTTP dan PostgreSQL sungguhan (Google selalu di-mock): auth, sesi preferensi, rekomendasi, Like/Skip, riwayat, favorit, personalisasi, migrasi/seed, header keamanan, rate limit, dan isi log.
+- `test/unit/`: scoring, queryParser (≥ 15 kalimat), similarity, ranking, placeText, embedding (loader di-stub), geo, validator, geocoder Nominatim (fetch di-stub), impor enrichment, kesamaan tag dengan frontend, config, rate limit, middleware auth, kecocokan OpenAPI dengan router, dan pemeriksaan bahwa semua SQL berparameter.
+- `test/integration/`: HTTP dan PostgreSQL sungguhan dengan **model embedding di-stub** (`test/integration/testApp.js`, tanpa mengunduh model): auth, sesi preferensi, rekomendasi (Top 5, alternatif, "more", Surprise Me, pengecualian, pelonggaran radius, cadangan saat embedding gagal), `embed:places`, Like/Skip, riwayat, favorit, statistik, migrasi/seed, header keamanan, rate limit, dan isi log.
 
 Tes integrasi berjalan berurutan (`--test-concurrency=1`) karena berbagi satu database; tiap file memakai schema sementara sendiri. Pesan `P0001` di tes rollback register memang sengaja dipicu.
 
@@ -115,8 +144,9 @@ Aliran satu arah, layer tidak memanggil layer di atasnya: `routes/` → `control
 | `src/repositories/` | Semua query SQL (berparameter) |
 | `src/validators/` | Validasi input per endpoint |
 | `src/middlewares/` | Auth, rate limit, CORS, header keamanan, body JSON, log request, satu-satunya penanganan error |
-| `src/clients/` | Google Places (Text Search, Place Details) |
-| `src/ai/` | Skor, alasan, personalisasi, pemilihan alternatif dan Surprise Me |
+| `src/clients/` | Geocoder lokasi teks: titik populer + Nominatim (OpenStreetMap) |
+| `src/ai/` | Fungsi murni tanpa akses DB: skor, embedding, parser kueri, kemiripan, teks tempat, ranking |
+| `src/config/tags.js`, `src/config/aiWeights.json` | Daftar tag chip; bobot skor w1–w5 |
 | `src/db/` | Pool, helper transaksi, runner migrasi/seed, CLI metrik |
 | `src/utils/` | `HttpError`, logger, jarak Haversine, helper HTTP |
 
@@ -128,27 +158,29 @@ Ringkasan; detail input, respons, dan error ada di [`docs/openapi.yaml`](docs/op
 
 | Method | Endpoint | Fungsi |
 |---|---|---|
-| GET | `/health` | Cek server dan database (200/503) |
+| GET | `/health` | Cek server, database (200/503), dan status model embedding |
 | POST | `/auth/register`, `/auth/login`, `/auth/guest` | Masuk; respons `{ user, token, expires_at }` |
 | GET | `/auth/me` | User dari token |
 | POST | `/auth/logout` | Cabut token yang dipakai |
-| POST | `/sessions` | Simpan preferensi (budget, tipe makanan, mood) dan lokasi |
-| POST | `/recommendations` | Top 5 + alternatif dengan skor dan alasan |
-| POST | `/recommendations/next` | "Bukan ini": Skip lalu alternatif berikutnya, tanpa Google |
-| POST | `/recommendations/surprise` | Surprise Me |
-| POST | `/swipes` | Like/Skip |
-| GET, POST | `/history` | Riwayat Like/Skip/pilihan; catat tempat yang akhirnya dipilih |
-| GET, POST | `/favorites` | Daftar / tambah favorit |
-| DELETE | `/favorites/{google_place_id}` | Hapus favorit |
+| POST | `/sessions` | Simpan preferensi (chip, teks bebas, slider) dan lokasi → `{ session_id }` |
+| POST | `/recommendations` | Top 5 + alternatif (6–10), `understood`, `relaxed` |
+| POST | `/recommendations/more` | 5 item berikutnya dari daftar tersimpan, tanpa menghitung ulang |
+| POST | `/recommendations/surprise` | Surprise Me: satu tempat, lokasi opsional |
+| POST | `/swipes` | Like/Skip satu item (`item_id`) |
+| GET, POST | `/history` | Riwayat Like/Skip/pilihan; catat item yang akhirnya dipilih |
+| GET, POST | `/favorites` | Daftar / tambah favorit (`place_id`) |
+| DELETE | `/favorites/{place_id}` | Hapus favorit |
+| GET | `/stats` | Statistik Profil: jumlah Like, Skip, pilihan, favorit, dan mood terbanyak dari Like |
 
-Contoh alur: `POST /auth/guest` → `POST /sessions { "location": { "lat": -7.78, "lng": 110.37 }, "budget_max": 25000, "food_type": "pedas" }` → `POST /recommendations { "session_id": "..." }` → `POST /swipes { "session_id": "...", "google_place_id": "...", "action": "like" }`.
+Contoh alur: `POST /auth/guest` → `POST /sessions { "lat": -7.77, "lng": 110.37, "query_text": "pengen yang kuah hangat, di bawah 25rb", "mood": ["gurih"], "budget_max": null, "radius_km": null }` → `POST /recommendations { "session_id": "..." }` → `POST /swipes { "item_id": "...", "action": "like" }`.
 
-Catatan kontrak:
+Catatan kontrak (lengkapnya di `docs/PENYESUAIAN-FE-BE.md` bagian 4):
 
-- `food_type` salah satu dari `pedas, manis, berat, ringan`; `mood` salah satu dari `laper_banget, pengen_unik, santai`. Label frontend (`"Pedas"`, `"Laper Banget"`) juga diterima.
-- `POST /recommendations` lama dengan `{ "location": "teks" }` tetap didukung: teks diubah ke koordinat dan dibuatkan sesi baru.
-- Koordinat tempat ada di field `coordinates`, bukan `location`, karena frontend menampilkan `food.location` sebagai teks.
-- Data hanya bisa dibaca dan diubah pemiliknya (dicek dari token); sesi atau data milik orang lain → 404. Guest mendapat identitas baru setiap masuk, sehingga datanya hanya berlaku selama sesi login guest itu.
+- `food_type` salah satu dari `makanan_berat, cemilan, minuman, dessert`; `mood` daftar dari `pedas, manis, gurih, berkuah, segar, crispy`. Mode `search` wajib lokasi dan wajib `mood` atau `query_text`.
+- Slider yang tidak disentuh dikirim `null`; angka di teks bebas ("maks 30rb", "2 km", "dekat") lalu dipakai. Bila keduanya ada, slider menang.
+- Lokasi teks (`location_text`) diubah ke koordinat lewat daftar titik populer (UGM, UNY, Malioboro, Tugu, Godean, Bantul) lalu [Nominatim](https://nominatim.org/) yang dibatasi ke DIY, sesuai [kebijakan pemakaian](https://operations.osmfoundation.org/policies/nominatim/): maksimal 1 permintaan per detik (antrean serial), User-Agent aplikasi, dan hasil di-cache di memori.
+- Item: `item_id`, `role`, `rank`, `match_percent` (skor backend dibulatkan; `null` untuk Surprise Me), `distance_m`, `maps_url` (tautan Google Maps dari koordinat, tanpa API key), `place` (nama, kategori, cuisine, koordinat, tag, harga boleh `null`), dan `menu` lokal. Tidak ada alasan.
+- Data hanya bisa dibaca dan diubah pemiliknya (dicek dari token); sesi atau item milik orang lain → 404. Guest mendapat identitas baru setiap masuk, sehingga datanya hanya berlaku selama sesi login guest itu.
 
 ## Keamanan
 
@@ -157,59 +189,57 @@ Catatan kontrak:
 - **SQL**: semua query berparameter. Interpolasi hanya untuk konstanta daftar kolom, dan `test/unit/sqlSafety.test.js` menggagalkan tes bila ada yang lain.
 - **CORS**: hanya `FRONTEND_ORIGIN`; origin lain → 403.
 - **Header**: `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security`, `Cache-Control: no-store`.
-- **Rate limit** per IP per menit: 30 bersama untuk register/login/guest; 30 masing-masing untuk `/sessions`, rekomendasi (+ Surprise), dan GET riwayat/favorit (memanggil Google); 120 bersama untuk Like/Skip, "Bukan ini", pilihan, dan perubahan favorit. Penghitungnya di memori satu proses.
-- **Log**: JSON satu baris berisi metode, path tanpa query string, status, durasi, dan kode error saja. Tidak ada body, header, token, email, nama, id user, atau koordinat; `test/integration/logPrivacy.test.js` memeriksanya lewat alur pengguna lengkap.
-- **Google**: API key hanya di server. Error Google disamarkan (429 → 503, gagal → 502, lebih dari 10 detik → 504) tanpa meneruskan isi respons Google.
+- **Rate limit** per IP per menit: 30 bersama untuk register/login/guest; 30 untuk `/sessions`; 10 bersama untuk `/recommendations*` (embedding memakai CPU); 120 bersama untuk Like/Skip, riwayat, favorit, dan statistik. Penghitungnya di memori satu proses.
+- **Log**: JSON satu baris berisi metode, path tanpa query string, status, durasi, dan kode error saja. Tidak ada body, header, token, email, nama, id user, koordinat, atau **teks bebas pengguna**; `test/integration/logPrivacy.test.js` memeriksanya lewat alur pengguna lengkap (termasuk saat embedding gagal).
 
-## Google Places
+## AI: cara kerja rekomendasi
 
-1. Di Google Cloud, aktifkan billing dan **Places API (New)**. Buat API key yang dibatasi ke Places API (New), dan ke IP server bila IP keluarnya tetap.
-2. Isi `GOOGLE_PLACES_API_KEY` di `be/.env`. Jangan memakai prefiks `VITE_`. Rating dan kategori harga termasuk field berbayar; atur kuota di project Google Cloud.
+Rencana lengkap ada di `docs/MILESTONE-AI.md`. Model: satu model **embedding pra-latih** (`Xenova/multilingual-e5-small`, ONNX q8, ±130 MB, CPU), tanpa training sendiri. Angka diambil dengan regex, bukan model.
 
-Pemakaian: [Text Search (New)](https://developers.google.com/maps/documentation/places/web-service/text-search) dengan filter restoran, maksimal 20 hasil, dan bias lokasi lingkaran 5 km di koordinat sesi; Text Search juga dipakai untuk mengubah lokasi teks menjadi koordinat. [Place Details (New)](https://developers.google.com/maps/documentation/places/web-service/place-details) mengambil nama/alamat untuk riwayat dan favorit (maksimal 5 paralel; jika gagal, item tetap dikirim dengan `name` null).
+```
+OFFLINE  npm run seed:osm → npm run seed:enrichment → npm run embed:places
+         OSM + CSV + menu lokal → teks deskripsi (src/ai/placeText.js) → embedding "passage: " → places.embedding
 
-Sesuai [kebijakan Places API](https://developers.google.com/maps/documentation/places/web-service/policies), database hanya menyimpan **Google Place ID**. Nama, alamat, rating, dan konten Google lain diambil baru setiap permintaan dan tidak disalin ke database. Frontend wajib menampilkan atribusi Google Maps dan `attributions` penyedia. Panggilan ke Google sungguhan belum diverifikasi karena belum ada API key aktif; semua tes memakai respons simulasi.
+ONLINE   POST /recommendations (src/services/recommendation.service.js)
+         sesi → src/ai/queryParser.js (budget, radius, "jangan ...", gabung chip)
+              → place.repository.findCandidates (kotak koordinat + Haversine, price_min ≤ budget × 1,3, tanpa harga tetap ikut)
+              → buang kandidat yang memuat kata dikecualikan
+              → embedding "query: " → cosine → min-max antar kandidat   (src/ai/embedding.js, similarity.js)
+              → skor 0–100 (src/ai/scoring.js) → 20 teratas, alternatif divariasikan (src/ai/ranking.js)
+              → recommendation_items → respons (top 1–5, alternatives 6–10)
+```
 
-## Cara kerja rekomendasi
+| Komponen | Bobot awal | Nilai |
+|---|---|---|
+| `similarity` (w3) | 0,45 | Kemiripan makna kueri ↔ deskripsi tempat, dinormalisasi min-max antar kandidat |
+| `distance` (w2) | 0,20 | 1 − jarak/radius |
+| `chip` (w5) | 0,20 | Rata-rata cocok tipe makanan (1/0) dan bagian mood yang cocok; tag tempat kosong = 0,5 |
+| `budget` (w1) | 0,15 | 1 bila harga ≤ budget, turun linear sampai 0 di budget × 1,3; harga tidak diketahui = 0,5 |
+| `rating` (w4) | 0 | Belum ada sumber data |
 
-1. **Kandidat**: maksimal 20 tempat unik dari Google di sekitar lokasi sesi, digabung dengan menu lokal (`foods` + `food_places`, satu query).
-2. **Skor** (`src/ai/scoring.js`): tiap komponen bernilai 0–1, dijumlahkan berbobot menjadi 0–100.
+Bobot ada di `src/config/aiWeights.json`. Cadangan: kandidat < 5 → radius × 1,5 dan budget + 20%, maksimal 3 kali (`relaxed: true`); model gagal/nonaktif atau tempat belum di-embed → w3 = 0 dan bobot lain dinormalisasi ulang. Vektor dari model lain (`embedding_model` berbeda) diabaikan. Model dimuat saat server start (warm-up, status di `GET /health`); `test/` tidak pernah memuat model sungguhan.
 
-   | Komponen | Bobot | Aturan |
-   |---|---|---|
-   | `budget` | 0,25 | Kisaran harga dari menu lokal → katalog `foods` → `priceLevel` Google. Dalam budget = 1; di atas `budget_max` turun proporsional (50% di atas = 0,5; dua kali lipat = 0); di bawah `budget_min` = 0,8. |
-   | `distance` | 0,25 | 1 sampai 500 m, lalu meluruh (1 km ≈ 0,85; 3 km ≈ 0,43; 10 km ≈ 0,04). |
-   | `taste` | 0,15 | `food_type` vs `mood_tag` menu tempat itu (cocok 1, tidak 0,2); tanpa menu, kata kunci nama/kategori (0,8). |
-   | `rating` | 0,15 | Rata-rata Bayes (prior 3,5 berbobot 20 ulasan): 5,0 dari 2 ulasan tidak mengalahkan 4,6 dari 800. |
-   | `mood` | 0,10 | `laper_banget` → makanan berat, `santai` → ringan, `pengen_unik` → rating ≥ 4,3 dengan 10–300 ulasan. |
-   | `profile` | 0,10 | Kecocokan tag tempat dengan profil selera user. |
+**"more"** mengambil 5 item berikutnya yang belum dikirim (`shown_at` kosong) dari 20 item tersimpan. **Surprise Me** tidak memakai embedding: dengan lokasi, acak berbobot 1/(1 + jarak km) dalam radius sesi atau 5 km; tanpa lokasi, acak dari tempat yang sudah diperkaya. Like/Skip hanya untuk evaluasi, tidak membentuk profil selera.
 
-   Komponen tanpa data atau tanpa preferensi bernilai **netral 0,5**, jadi tempat tanpa rating tidak otomatis kalah. Skor seri mempertahankan urutan Google.
-3. **Alasan** (`src/ai/reason.js`): dua kontribusi terbesar (bobot × nilai) yang punya data dan bernilai ≥ 0,6, misalnya *"Direkomendasikan karena harganya masuk budget (Rp 15.000) dan jaraknya dekat, 350 m dari lokasimu."*
-4. **Simpan**: semua kandidat disimpan di `recommendation_items` (urutan, skor, rincian, alasan, tag). Respons berisi Top 5 di `places` dan sisanya di `alternatives`. Mencari ulang sesi yang sama menggantikan hasilnya, kecuali sudah ada Like/Skip (409).
-
-**Tag dan profil selera** (`src/ai/personalization.js`). Setiap tempat diberi tag buatan MauMakan dari menu lokal, kata kunci, dan kisaran harga: `taste:pedas|manis|berat|ringan`, `category:<kategori menu>`, `price:murah|sedang|mahal` (titik tengah < Rp 25.000, < Rp 60.000, sisanya). Like menambah +1 dan Skip −0,5 ke bobot setiap tag tempat itu di `user_taste_profiles` (batas ±5). Mengganti Like → Skip membatalkan efek Like dulu; mengulang aksi yang sama tidak mengubah apa pun. Bobot meluruh dengan waktu paruh 30 hari.
-
-**"Bukan ini"** mencatat Skip untuk tempat yang ditolak, lalu mengambil item berikutnya yang belum diberi feedback dari `recommendation_items` tanpa memanggil Google. Dari 5 kandidat teratas dipilih yang jenisnya (kategori, lalu selera) berbeda dari tempat yang ditolak. Respons hanya berisi Place ID, skor, dan alasan; frontend menampilkan datanya dari `places`/`alternatives` yang sudah diterima. `next: null` berarti alternatif habis.
-
-**Surprise Me** tidak memakai preferensi sesi. Sesi dengan lokasi: satu tempat dipilih acak berbobot skor dari Top 10 (hasil juga disimpan). Sesi tanpa lokasi: satu makanan dipilih acak berbobot profil selera dari Top 10 katalog `foods`, tanpa Google.
+Ganti model: ubah `EMBEDDING_MODEL` dan `EMBEDDING_DIM` di `.env`, jalankan `npm run embed:check` lalu `npm run embed:places` (vektor model lama otomatis dihitung ulang).
 
 **Metrik**: `npm run metrics` (opsional `-- --since=2026-11-01`) mencetak `like_rate_percent` (Like ÷ item Top 5 yang diberi feedback), `like_rate_of_shown_percent` (Like ÷ semua item Top 5), serta jumlah sesi dan item. Query-nya `top5LikeMetrics` di `src/repositories/recommendation.repository.js` dan bisa difilter per user.
 
-Semua angka di atas adalah konstanta di `src/ai/`, sehingga mudah disetel.
+Konstanta lain (toleransi budget, pelonggaran, radius bawaan 3 km, "dekat" = 1 km) ada di `src/ai/` dan `src/services/recommendation.service.js`.
 
 ## Skema data
 
-Skema penuh ada di `erd/mau_makan_apa_schema.sql` (gambar ERD di `erd/` belum memuat tabel dari migrasi 003–005). Catatan penting:
+Skema penuh ada di `erd/mau_makan_apa_schema.sql` (gambar ERD di `erd/` belum memuat perubahan migrasi 003–012). Catatan penting:
 
 - `users`: akun wajib email + hash password; guest punya UUID sendiri dengan `is_guest = true`, tanpa email dan password. Email unik tanpa membedakan huruf besar-kecil.
 - `auth_sessions` adalah sesi login; `sessions` adalah satu kali input **preferensi makan**. Menghapus user ikut menghapus sesi loginnya.
-- `places` hanya menyimpan Google Place ID (unik); nama/alamat lokal opsional.
-- `recommendation_items`, `swipes`, `history`, `favorites`, dan `user_taste_profiles` menyimpan hasil, umpan balik, dan profil per sesi/user.
+- `places` adalah katalog lengkap dari OSM (nama, koordinat, kategori, cuisine), ditambah enrichment dan embedding. `google_place_id` hanya ada di data lama dan boleh kosong.
+- `recommendation_items` (merujuk `place_id`), `swipes`, `history`, dan `favorites` menyimpan hasil dan umpan balik per sesi/user.
 
 ## Riwayat pengerjaan
 
 - Oktober 2026: [#4 skema User & Auth](https://github.com/theoimmanuel/MauMakan/issues/4), [#5 API Login/Daftar](https://github.com/theoimmanuel/MauMakan/issues/5), serta #14 dan #15 pencarian Google Places dengan Place ID stabil dan menu lokal. Diverifikasi dengan PostgreSQL nyata dan browser headless; catatan verifikasi rinci ada di riwayat git berkas ini.
 - November 2026: restrukturisasi ke struktur folder fiks dan milestone M0–M7 serta M9 (migrasi/seed, preferensi dan lokasi, skor dan alasan, Like/Skip, riwayat, favorit, personalisasi, keamanan, OpenAPI). M8 (speech-to-text) ditunda.
+- 30 November 2026: penyesuaian `docs/PENYESUAIAN-FE-BE.md` — Google Places diganti data OpenStreetMap, AI embedding (A0–A5, A7), tanpa alasan dan tanpa personalisasi, kontrak API baru.
 
 Rujukan: [Node.js crypto](https://nodejs.org/api/crypto.html), [parameterized queries node-postgres](https://node-postgres.com/features/queries).
