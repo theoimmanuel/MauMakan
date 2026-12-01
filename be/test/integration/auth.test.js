@@ -21,13 +21,7 @@ let baseUrl
 before(async () => {
   await admin.query(`CREATE SCHEMA ${schema}`)
   await pool.query(await readFile(new URL('../../erd/mau_makan_apa_schema.sql', import.meta.url), 'utf8'))
-  // Lokasi teks "kosong" di-geocode ke (0, 0), dan di sana Google tiruan tidak menemukan restoran.
-  server = createApp(pool, { rateLimit: 100, logger,
-    geocode: async (text) => (text === 'kosong' ? { lat: 0, lng: 0 } : { lat: -7.7156, lng: 110.3556 }),
-    searchPlaces: async ({ near }) => {
-      if (near.lat === 0) return { places: [] }
-      return { places: [{ id: 'test-google-id', name: 'Warung Uji', address: 'Sleman', coordinates: null }] }
-    } })
+  server = createApp(pool, { rateLimit: 100, logger, geocode: async () => ({ lat: -7.7156, lng: 110.3556 }) })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   baseUrl = `http://127.0.0.1:${server.address().port}`
@@ -221,30 +215,20 @@ test('migration upgrades legacy users without dropping existing data', async () 
 })
 
 
-test('places requires a session, persists stable IDs and returns existing food relations', async () => {
-  const search = (token, location = 'Sleman') => fetch(`${baseUrl}/recommendations`, {
+test('recommendations require a login; a guest token is enough', async () => {
+  const post = (path, body, token) => fetch(`${baseUrl}${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ location }),
+    body: JSON.stringify(body),
   })
-  assert.equal((await search()).status, 401)
-  const guest = await fetch(`${baseUrl}/auth/guest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.json())
-  const response = await search(guest.token)
+  assert.equal((await post('/recommendations', { session_id: '00000000-0000-4000-8000-000000000000' })).status, 401)
+  assert.equal((await post('/recommendations/surprise', {})).status, 401)
+  const guest = await post('/auth/guest', {}).then((r) => r.json())
+  const session = await post('/sessions', { lat: -7.78, lng: 110.37, mood: ['gurih'] }, guest.token).then((r) => r.json())
+  const response = await post('/recommendations', { session_id: session.session_id }, guest.token)
   assert.equal(response.status, 200)
-  const { places: [place] } = await response.json()
-  assert.equal(place.name, 'Warung Uji')
-  assert.deepEqual(place.foods, [])
-  const { rows: [saved] } = await pool.query('SELECT * FROM places WHERE id = $1', [place.placeId])
-  assert.equal(saved.google_place_id, 'test-google-id')
-  assert.equal(saved.name, null)
-  const { rows: [food] } = await pool.query("INSERT INTO foods (name) VALUES ('Nasi Uji') RETURNING id")
-  await pool.query('INSERT INTO food_places (food_id, place_id, price) VALUES ($1, $2, $3)', [food.id, place.placeId, 15000])
-  const { places: [again] } = await (await search(guest.token)).json()
-  assert.equal(again.placeId, place.placeId)
-  assert.deepEqual(again.foods, [{ id: food.id, name: 'Nasi Uji', category: null, mood_tag: null, price: 15000, price_min: null, price_max: null }])
-  assert.equal((await pool.query("SELECT count(*) FROM places WHERE google_place_id = 'test-google-id'")).rows[0].count, '1')
-  const empty = await (await search(guest.token, 'kosong')).json()
-  assert.match(empty.session_id, /^[0-9a-f-]{36}$/)
-  assert.deepEqual(empty.places, [])
+  const data = await response.json()
+  assert.equal(data.session_id, session.session_id)
+  assert.deepEqual(data.top, [], 'belum ada tempat di database uji')
 })
 
 test('sessions last exactly 24 hours and only the token hash is stored', async () => {

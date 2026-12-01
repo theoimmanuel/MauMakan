@@ -91,14 +91,16 @@ test('seed fills the food catalog with valid data and is safe to repeat', async 
   const { pool } = await emptySchema()
   await migrate(pool)
   assert.deepEqual(await seed(pool), ['foods.seed.sql'])
-  const { rows } = await pool.query('SELECT name, category, mood_tag, price_min, price_max FROM foods')
+  const { rows } = await pool.query('SELECT name, category, food_type, mood_tags, price_min, price_max FROM foods')
   assert.ok(rows.length >= 30, `minimal 30 makanan, ada ${rows.length}`)
   const categories = ['nasi', 'mie', 'ayam', 'daging', 'seafood', 'berkuah', 'sayur', 'jajanan', 'dessert', 'minuman']
-  const moods = ['pedas', 'manis', 'berat', 'ringan']
+  const types = ['makanan_berat', 'cemilan', 'minuman', 'dessert']
+  const moods = ['pedas', 'manis', 'gurih', 'berkuah', 'segar', 'crispy']
   for (const food of rows) {
     assert.ok(food.name.trim(), 'nama terisi')
     assert.ok(categories.includes(food.category), `${food.name}: kategori ${food.category}`)
-    assert.ok(moods.includes(food.mood_tag), `${food.name}: mood ${food.mood_tag}`)
+    assert.ok(types.includes(food.food_type), `${food.name}: tipe ${food.food_type}`)
+    assert.ok(food.mood_tags.length && food.mood_tags.every((mood) => moods.includes(mood)), `${food.name}: mood ${food.mood_tags}`)
     assert.ok(food.price_min > 0 && food.price_min <= food.price_max, `${food.name}: rentang harga`)
   }
   assert.equal(new Set(rows.map(({ name }) => name.toLowerCase())).size, rows.length, 'nama unik')
@@ -109,6 +111,15 @@ test('seed fills the food catalog with valid data and is safe to repeat', async 
   assert.equal(again.count, rows.length, 'seed ulang tidak menggandakan data')
   const { rows: [bakso] } = await pool.query("SELECT price_max FROM foods WHERE name = 'Bakso'")
   assert.equal(bakso.price_max, 99999, 'seed ulang tidak menimpa data yang sudah diubah')
+
+  // Baris dari sebelum migrasi 006 (food_type kosong) diisi saat seed ulang; baris lain tidak disentuh.
+  await pool.query("UPDATE foods SET food_type = NULL, mood_tags = '{}' WHERE name = 'Soto Ayam'")
+  await pool.query("UPDATE foods SET mood_tags = '{segar}' WHERE name = 'Bakso'")
+  await seed(pool)
+  const { rows: [soto] } = await pool.query("SELECT food_type, mood_tags FROM foods WHERE name = 'Soto Ayam'")
+  assert.deepEqual(soto, { food_type: 'makanan_berat', mood_tags: ['berkuah', 'segar'] })
+  const { rows: [baksoAgain] } = await pool.query("SELECT mood_tags FROM foods WHERE name = 'Bakso'")
+  assert.deepEqual(baksoAgain.mood_tags, ['segar'], 'baris yang sudah terisi tidak ditimpa')
 })
 
 test('a failing migration is rolled back and not recorded; the next run retries it', async () => {

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SRC = fileURLToPath(new URL('../../src/', import.meta.url))
-const ALLOWED = new Set(['publicColumns', 'columns'])
+const ALLOWED = new Set(['publicColumns', 'columns', 'PLACE_COLUMNS', 'ITEM_COLUMNS', 'ENRICHED'])
 // Satu-satunya query non-literal: runner migrasi/seed menjalankan file SQL dari repo (bukan input pengguna).
 const TRUSTED_FILE_SQL = new Set(['db/migrator.js'])
 
