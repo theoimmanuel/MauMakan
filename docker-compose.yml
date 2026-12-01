@@ -18,7 +18,7 @@ services:
 
   be:
     build: ./be
-    # GOOGLE_PLACES_API_KEY diambil dari be/.env bila ada; nilai di bawah menimpa sisanya.
+    # Variabel lain (EMBEDDING_MODEL, AI_ENABLED, ...) diambil dari be/.env bila ada; nilai di bawah menimpa sisanya.
     env_file:
       - path: ./be/.env
         required: false
@@ -38,9 +38,9 @@ services:
     build:
       context: ./fe
       args:
-        VITE_API_BASE_URL: http://localhost:3000
+        NEXT_PUBLIC_API_BASE_URL: http://localhost:3000
     ports:
-      - "8080:80"
+      - "8080:3000"
     depends_on:
       - be
     restart: unless-stopped
