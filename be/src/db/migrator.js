@@ -11,8 +11,13 @@ const SEED_NAME = /^[a-z0-9_]+\.seed\.sql$/
 // Kunci global agar dua proses migrate tidak berjalan bersamaan.
 const LOCK_ID = 'maumakan:migrate'
 
-function checksum(sql) {
+function rawChecksum(sql) {
   return createHash('sha256').update(sql).digest('hex')
+}
+
+// Normalisasi CRLF agar migrasi yang diterapkan di Linux/Docker dan Windows (autocrlf) punya checksum sama.
+function checksum(sql) {
+  return rawChecksum(sql.replaceAll('\r\n', '\n'))
 }
 
 // Membaca migrations/ berurutan: NNN_nama.sql, nomor unik.
@@ -67,7 +72,7 @@ export async function migrate(pool, { dir = MIGRATIONS_DIR, baseline, log = () =
     for (const [name, sum] of applied) {
       const file = migrations.find((migration) => migration.name === name)
       if (!file) throw new Error(`Migrasi ${name} tercatat di database tetapi filenya tidak ada.`)
-      if (file.checksum !== sum) {
+      if (file.checksum !== sum && rawChecksum(file.sql) !== sum) {
         throw new Error(`Migrasi ${name} sudah diterapkan lalu diubah. Jangan edit migrasi lama; buat file migrasi baru.`)
       }
     }

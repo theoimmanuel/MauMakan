@@ -14,7 +14,7 @@ CREATE TABLE users (
     email         VARCHAR(150) UNIQUE,
     password_hash VARCHAR(255),
     is_guest      BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at    TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT users_identity_check CHECK (
         (is_guest AND email IS NULL AND password_hash IS NULL)
         OR (NOT is_guest AND email IS NOT NULL AND btrim(email) <> ''
@@ -46,7 +46,7 @@ CREATE TABLE foods (
     price_max   INTEGER,
     image_url   VARCHAR(255),
     description TEXT,
-    created_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     food_type   VARCHAR(20) CHECK (food_type IN ('makanan_berat', 'cemilan', 'minuman', 'dessert')), -- migrasi 006
     mood_tags   TEXT[] NOT NULL DEFAULT '{}' -- migrasi 006: pedas, manis, gurih, berkuah, segar, crispy
 );
@@ -61,7 +61,7 @@ CREATE TABLE places (
     latitude         DOUBLE PRECISION,
     longitude        DOUBLE PRECISION,
     google_place_id  VARCHAR(255),
-    created_at       TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     source           TEXT, -- migrasi 007: 'osm' untuk data OpenStreetMap
     external_id      TEXT, -- migrasi 007: '<type>/<id>' di sumber
     category         TEXT, -- migrasi 007: amenity OSM
@@ -111,7 +111,7 @@ CREATE TABLE sessions (
     mood          TEXT[],           -- migrasi 006: daftar mood (pedas, manis, gurih, berkuah, segar, crispy)
     location_lat  DOUBLE PRECISION,
     location_lng  DOUBLE PRECISION,
-    created_at    TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     radius_km     SMALLINT CHECK (radius_km BETWEEN 1 AND 10), -- migrasi 006
     mode          VARCHAR(10) NOT NULL DEFAULT 'search' CHECK (mode IN ('search', 'surprise')), -- migrasi 010
     query_text    TEXT CHECK (char_length(query_text) <= 200) -- migrasi 010: teks bebas pengguna
@@ -125,7 +125,7 @@ CREATE TABLE swipes (
     session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     food_id    UUID REFERENCES foods(id)             ON DELETE CASCADE,
     action     VARCHAR(10) NOT NULL CHECK (action IN ('like', 'skip')),
-    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     place_id   UUID REFERENCES places(id)            ON DELETE CASCADE, -- migrasi 004
     CONSTRAINT swipes_target_check CHECK (food_id IS NOT NULL OR place_id IS NOT NULL)
 );
@@ -138,7 +138,7 @@ CREATE TABLE favorites (
     id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     food_id    UUID REFERENCES foods(id)           ON DELETE CASCADE,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     place_id   UUID REFERENCES places(id)          ON DELETE CASCADE, -- migrasi 004
     UNIQUE (user_id, food_id),
     CONSTRAINT favorites_target_check CHECK (food_id IS NOT NULL OR place_id IS NOT NULL)
@@ -153,7 +153,7 @@ CREATE TABLE history (
     user_id    UUID NOT NULL REFERENCES users(id)  ON DELETE CASCADE,
     food_id    UUID REFERENCES foods(id)           ON DELETE CASCADE,
     place_id   UUID REFERENCES places(id)          ON DELETE SET NULL,
-    chosen_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+    chosen_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     session_id UUID REFERENCES sessions(id)        ON DELETE SET NULL -- migrasi 004
 );
 CREATE UNIQUE INDEX history_session_place_unique ON history (session_id, place_id)
