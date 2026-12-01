@@ -1,0 +1,26 @@
+{
+  "name": "maumakan-api",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch src/server.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "migrate": "node --env-file-if-exists=.env src/db/migrate.js",
+    "seed": "node --env-file-if-exists=.env src/db/seed.js",
+    "seed:osm": "node --env-file-if-exists=.env seeds/import-osm-places.js",
+    "seed:enrichment": "node --env-file-if-exists=.env seeds/import-enrichment.js",
+    "embed:places": "node --env-file-if-exists=.env seeds/build-place-embeddings.js",
+    "embed:check": "node --env-file-if-exists=.env seeds/check-embedding.js",
+    "metrics": "node --env-file-if-exists=.env src/db/metrics.js",
+    "test": "node --env-file-if-exists=.env --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "test:unit": "node --test \"test/unit/**/*.test.js\""
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.3.2",
+    "pg": "^8.16.3"
+  }
+}

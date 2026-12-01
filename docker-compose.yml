@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: maumakan
+      POSTGRES_USER: maumakan
+      POSTGRES_PASSWORD: maumakan
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      # Skema lengkap dijalankan otomatis saat volume database masih kosong.
+      - ./be/erd/mau_makan_apa_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U maumakan -d maumakan"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  be:
+    build: ./be
+    # Variabel lain (EMBEDDING_MODEL, AI_ENABLED, ...) diambil dari be/.env bila ada; nilai di bawah menimpa sisanya.
+    env_file:
+      - path: ./be/.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://maumakan:maumakan@db:5432/maumakan
+      HOST: 0.0.0.0
+      PORT: 3000
+      FRONTEND_ORIGIN: http://localhost:8080
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  fe:
+    build:
+      context: ./fe
+      args:
+        NEXT_PUBLIC_API_BASE_URL: http://localhost:3000
+    ports:
+      - "8080:3000"
+    depends_on:
+      - be
+    restart: unless-stopped
+
+volumes:
+  db-data:

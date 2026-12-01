@@ -1,0 +1,225 @@
+@import 'tailwindcss';
+
+/*
+ * Token desain MauMakan, diambil dari prototipe HTML.
+ * Komponen hanya memakai token ini (mis. bg-sambal, text-kopi, rounded-lg,
+ * shadow-hard, font-display); kode hex tidak ditulis di komponen.
+ */
+@theme {
+  /* Warna */
+  --color-sambal: #ff5a36; /* aksi utama */
+  --color-sambal-dk: #e0431f;
+  --color-sambal-lt: #ffe1d8;
+  --color-daun: #1faa6b; /* cocok, sukses */
+  --color-daun-dk: #168a56;
+  --color-daun-lt: #d3f2e2;
+  --color-kunyit: #ffc93c; /* aksen */
+  --color-kunyit-lt: #fff0c2;
+  --color-krim: #fff6e9; /* latar */
+  --color-krim-dk: #f3dfc2;
+  --color-kopi: #2b1b17; /* teks dan garis */
+  --color-kopi-soft: #6b5a52;
+  --color-overlay: rgb(43 27 23 / 0.55);
+  --color-atribusi: #5e5e5e; /* warna teks atribusi "© OpenStreetMap contributors" */
+
+  /* Radius: 16, 24, 28 px, dan pill */
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-xl: 28px;
+  --radius-pill: 999px;
+
+  /* Bayangan keras tanpa blur */
+  --shadow-hard-sm: 0 3px 0 var(--color-kopi);
+  --shadow-hard: 0 4px 0 var(--color-kopi);
+  --shadow-hard-lg: 0 5px 0 var(--color-kopi);
+  --shadow-hard-hover: 0 7px 0 var(--color-kopi);
+  --shadow-block-sm: 4px 4px 0 var(--color-kopi);
+  --shadow-block: 6px 6px 0 var(--color-kopi);
+  --shadow-block-lg: 8px 8px 0 var(--color-kopi);
+  --shadow-focus: 0 0 0 4px var(--color-kunyit);
+
+  /* Animasi dari prototipe */
+  --animate-pop: pop 0.35s cubic-bezier(0.2, 1.4, 0.4, 1);
+  --animate-wiggle: wiggle 0.35s;
+  --animate-blink: blink 1.2s infinite;
+  --animate-shake: shake 0.5s ease-in-out infinite alternate;
+  --animate-fly: fly 1.4s ease-in-out infinite;
+  --animate-boing: boing 0.5s cubic-bezier(0.2, 1.6, 0.4, 1);
+  --animate-float: float 4s ease-in-out infinite;
+  --animate-fall: fall 1.6s ease-in forwards;
+
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: translateY(14px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes wiggle {
+    25% {
+      transform: rotate(-6deg) scale(1.08);
+    }
+    75% {
+      transform: rotate(6deg) scale(1.08);
+    }
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  @keyframes shake {
+    from {
+      transform: rotate(-12deg);
+    }
+    to {
+      transform: rotate(12deg);
+    }
+  }
+  @keyframes fly {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-40px) rotate(20deg);
+    }
+  }
+  @keyframes boing {
+    from {
+      transform: scale(0.6);
+      opacity: 0;
+    }
+  }
+  @keyframes float {
+    50% {
+      transform: translateY(-14px) rotate(6deg);
+    }
+  }
+  @keyframes fall {
+    to {
+      transform: translateY(105vh) rotate(720deg);
+    }
+  }
+}
+
+/* Font dimuat lewat next/font di app/layout.jsx dan dipasang sebagai variabel CSS. */
+@theme inline {
+  --font-sans: var(--font-jakarta), system-ui, sans-serif;
+  --font-display: var(--font-fredoka), var(--font-jakarta), sans-serif;
+}
+
+/* Isi bar progres bermotif garis miring */
+@utility bg-stripes-sambal {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--color-sambal) 0 8px,
+    var(--color-sambal-dk) 8px 16px
+  );
+}
+
+@layer components {
+  /* Slider rentang: track krim gelap, pegangan kunyit bergaris kopi */
+  .slider {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 10px;
+    margin: 10px 0 6px;
+    border-radius: var(--radius-pill);
+    background: var(--color-krim-dk);
+    outline: none;
+    cursor: pointer;
+    transition: box-shadow 0.15s;
+  }
+  .slider:focus-visible {
+    box-shadow: var(--shadow-focus);
+  }
+  .slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--color-kunyit);
+    border: 3px solid var(--color-kopi);
+    cursor: grab;
+  }
+  .slider::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--color-kunyit);
+    border: 3px solid var(--color-kopi);
+    cursor: grab;
+  }
+  .slider:active::-webkit-slider-thumb {
+    cursor: grabbing;
+  }
+  .slider:active::-moz-range-thumb {
+    cursor: grabbing;
+  }
+  @media (width >= 64rem) {
+    .slider {
+      margin: 12px 0 6px;
+    }
+    .slider::-webkit-slider-thumb {
+      width: 28px;
+      height: 28px;
+    }
+    .slider::-moz-range-thumb {
+      width: 24px;
+      height: 24px;
+    }
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    min-height: 100dvh;
+    background-color: var(--color-krim);
+    color: var(--color-kopi);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 600;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+/* Latar bertitik hijau di hero halaman masuk (desktop) */
+@utility bg-dots-daun {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-daun-dk) 18%, transparent) 1.5px,
+    transparent 1.5px
+  );
+  background-size: 24px 24px;
+}
+
+/* Latar bertitik kopi di panggung hasil (desktop) */
+@utility bg-dots-kopi {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-kopi) 25%, transparent) 1.5px,
+    transparent 1.5px
+  );
+  background-size: 22px 22px;
+}

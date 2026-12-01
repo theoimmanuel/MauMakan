@@ -1,0 +1,676 @@
+openapi: 3.1.0
+info:
+  title: MauMakan API
+  version: 1.0.0
+  description: |
+    Backend MauMakan: autentikasi (akun dan guest), preferensi makan (chip + teks bebas), rekomendasi
+    tempat makan di DIY dari data OpenStreetMap dengan skor berbobot (kemiripan makna lewat model
+    embedding, jarak, budget, chip), Like/Skip untuk evaluasi, riwayat, favorit, dan Surprise Me.
+    Tanpa alasan rekomendasi dan tanpa personalisasi per pengguna.
+
+    Semua respons berupa JSON (kecuali 204). Error selalu berbentuk `{ "message": "..." }`.
+    Request dengan body wajib memakai `Content-Type: application/json` dan maksimal 16 KB.
+    Browser hanya diizinkan dari `FRONTEND_ORIGIN` (CORS).
+
+    Rate limit per IP per menit (proses tunggal): 30 untuk register/login/guest (berbagi kuota),
+    30 untuk `/sessions`, 10 untuk `/recommendations*` (berbagi kuota; embedding memakai CPU), dan
+    120 untuk Like/Skip, riwayat, favorit, dan statistik. Melewati batas → 429 dengan header `Retry-After`.
+
+    Data tempat © OpenStreetMap contributors (ODbL), diperkaya data tim. `maps_url` hanya tautan
+    Google Maps dari koordinat (tanpa API key). Teks bebas pengguna tidak pernah dicatat ke log.
+servers:
+  - url: http://localhost:3000
+    description: Pengembangan lokal
+
+tags:
+  - name: Sistem
+  - name: Autentikasi
+  - name: Preferensi
+  - name: Rekomendasi
+  - name: Umpan balik
+
+paths:
+  /health:
+    get:
+      tags: [Sistem]
+      summary: Cek server, koneksi database, dan status model embedding
+      description: Dipakai sebagai health check deployment. Tidak membutuhkan login. Model yang belum siap tidak membuat server tidak sehat.
+      responses:
+        '200':
+          description: Server dan database sehat.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+              example: { status: ok, database: ok, model: ready }
+        '503':
+          description: Database tidak terjangkau.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+              example: { status: error, database: unreachable, model: ready }
+
+  /auth/register:
+    post:
+      tags: [Autentikasi]
+      summary: Daftar akun baru dan langsung masuk
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100, description: Di-trim. }
+                email: { type: string, format: email, maxLength: 150, description: Di-trim dan diubah ke huruf kecil; unik tanpa membedakan huruf besar-kecil. }
+                password: { type: string, minLength: 8, maxLength: 128, description: Tidak di-trim. Disimpan sebagai hash scrypt. }
+            example: { name: Amelia, email: amelia@example.com, password: contoh-rahasia-123 }
+      responses:
+        '201': { $ref: '#/components/responses/AuthResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409':
+          description: Email sudah terdaftar.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/login:
+    post:
+      tags: [Autentikasi]
+      summary: Masuk dengan email dan password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, maxLength: 150 }
+                password: { type: string, minLength: 8, maxLength: 128 }
+            example: { email: amelia@example.com, password: contoh-rahasia-123 }
+      responses:
+        '200': { $ref: '#/components/responses/AuthResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Email atau password salah (pesan sama untuk keduanya).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/guest:
+    post:
+      tags: [Autentikasi]
+      summary: Masuk sebagai guest
+      description: Setiap panggilan membuat identitas guest baru tanpa email dan password. Data guest hanya bisa diakses dengan tokennya.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+            example: {}
+      responses:
+        '201': { $ref: '#/components/responses/AuthResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '415': { $ref: '#/components/responses/UnsupportedMediaType' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /auth/me:
+    get:
+      tags: [Autentikasi]
+      summary: User dari token yang sedang dipakai
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Sesi masih berlaku.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/logout:
+    post:
+      tags: [Autentikasi]
+      summary: Cabut token yang sedang dipakai
+      description: Hanya token ini yang dicabut; sesi lain milik user yang sama tetap aktif. Aman diulang.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Token dicabut (atau memang sudah tidak berlaku).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Message' }
+              example: { message: Berhasil keluar. }
+        '401':
+          description: Header Authorization tidak ada atau formatnya salah.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /sessions:
+    post:
+      tags: [Preferensi]
+      summary: Simpan satu input preferensi dan lokasi
+      description: |
+        Mode `search` (default) wajib punya lokasi (`lat` + `lng`, atau `location_text`) dan wajib
+        punya `mood` atau `query_text`. Slider yang tidak disentuh dikirim `null` (`budget_max`,
+        `radius_km`), sehingga angka di teks bebas ("di bawah 25rb", "2 km") yang dipakai.
+        `location_text` diubah menjadi koordinat lewat daftar titik populer lalu Nominatim
+        (OpenStreetMap, dibatasi ke DIY). Mode `surprise`: semuanya opsional, preferensi diabaikan.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionInput' }
+            examples:
+              lengkap:
+                value: { mode: search, budget_max: 25000, food_type: makanan_berat, mood: [berkuah, gurih], query_text: 'capek habis kuliah, pengen yang hangat', radius_km: 3, lat: -7.77, lng: 110.37, location_text: null }
+              teks:
+                value: { query_text: 'ngopi sambil nugas, maks 30rb', budget_max: null, radius_km: null, location_text: UGM }
+              surprise:
+                value: { mode: surprise }
+      responses:
+        '201':
+          description: Sesi preferensi tersimpan.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id]
+                properties:
+                  session_id: { type: string, format: uuid }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422':
+          description: Lokasi teks tidak ditemukan di DIY.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503':
+          description: Layanan pencarian lokasi (Nominatim) tidak bisa dihubungi. Pakai GPS.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /recommendations:
+    post:
+      tags: [Rekomendasi]
+      summary: Top 5 + alternatif untuk sesi pencarian
+      description: |
+        Alur: teks bebas → regex (budget, radius, kata dikecualikan) → kandidat dalam radius (harga
+        ≤ budget × 1,3; tempat tanpa harga tetap ikut) → kemiripan makna (embedding) → skor berbobot
+        → 20 teratas disimpan. Respons memuat peringkat 1–5 (`top`) dan 6–10 (`alternatives`).
+        Kandidat < 5 → radius × 1,5 dan budget + 20% bertahap (maks 3 kali), `relaxed: true`.
+        Bila model embedding tidak tersedia, skor dihitung tanpa kemiripan makna.
+        Permintaan ulang untuk sesi yang sama mengembalikan hasil tersimpan (tanpa menghitung ulang).
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionRef' }
+      responses:
+        '200':
+          description: Hasil rekomendasi.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, understood, relaxed, top, alternatives]
+                properties:
+                  session_id: { type: string, format: uuid }
+                  understood:
+                    type: object
+                    description: Nilai yang dipakai (slider menang atas teks; radius bawaan 3 km).
+                    required: [budget_max, radius_km, exclude_terms]
+                    properties:
+                      budget_max: { type: [integer, 'null'] }
+                      radius_km: { type: number }
+                      exclude_terms: { type: array, items: { type: string } }
+                  relaxed: { type: boolean, description: Radius/budget sempat dilonggarkan agar ada hasil. }
+                  top:
+                    type: array
+                    maxItems: 5
+                    items: { $ref: '#/components/schemas/Item' }
+                  alternatives:
+                    type: array
+                    maxItems: 5
+                    items: { $ref: '#/components/schemas/Item' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: Sesi mode surprise (pakai /recommendations/surprise) atau sesi tanpa lokasi.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /recommendations/more:
+    post:
+      tags: [Rekomendasi]
+      summary: 5 item berikutnya dari daftar tersimpan
+      description: Diambil dari 20 item yang tersimpan untuk sesi itu, tanpa menghitung ulang. `items` kosong bila habis.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionRef' }
+      responses:
+        '200':
+          description: Item berikutnya.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, remaining]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 5
+                    items: { $ref: '#/components/schemas/Item' }
+                  remaining: { type: integer, minimum: 0, description: Sisa item yang belum dikirim. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /recommendations/surprise:
+    post:
+      tags: [Rekomendasi]
+      summary: Surprise Me — satu tempat acak tanpa preferensi
+      description: |
+        Dengan lokasi (`lat`/`lng`, atau lokasi sesi): acak berbobot 1/(1 + jarak km) dalam radius
+        sesi atau 5 km. Tanpa lokasi: acak dari tempat yang sudah diperkaya. Tanpa `session_id`,
+        sesi surprise baru dibuat agar item bisa di-Like/Skip. Dalam satu sesi tempat tidak diulang.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                session_id: { type: string, format: uuid }
+                lat: { type: number, minimum: -90, maximum: 90 }
+                lng: { type: number, minimum: -180, maximum: 180 }
+            example: { lat: -7.77, lng: 110.37 }
+      responses:
+        '200':
+          description: Satu tempat.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, item]
+                properties:
+                  session_id: { type: string, format: uuid }
+                  item: { $ref: '#/components/schemas/Item' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /swipes:
+    post:
+      tags: [Umpan balik]
+      summary: Like atau Skip satu item rekomendasi
+      description: Untuk evaluasi (persentase Like di Top 5), tidak membentuk profil selera. Mengulang mengganti pilihan sebelumnya.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item_id, action]
+              properties:
+                item_id: { type: string, format: uuid }
+                action: { type: string, enum: [like, skip] }
+      responses:
+        '200':
+          description: Tersimpan.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [swipe]
+                properties:
+                  swipe:
+                    type: object
+                    required: [item_id, place_id, action, created_at]
+                    properties:
+                      item_id: { type: string, format: uuid }
+                      place_id: { type: string, format: uuid }
+                      action: { type: string, enum: [like, skip] }
+                      created_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /history:
+    get:
+      tags: [Umpan balik]
+      summary: Riwayat Like/Skip dan pilihan akhir milik user
+      description: Terbaru dulu, dengan data tempat dari database sendiri.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 10000, default: 0 } }
+        - { name: session_id, in: query, description: Batasi ke satu sesi preferensi milik user., schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Satu halaman riwayat.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, has_more]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/HistoryItem' }
+                  has_more: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+    post:
+      tags: [Umpan balik]
+      summary: Catat tempat yang akhirnya dipilih
+      description: Misalnya saat user membuka rute. Harus item rekomendasi milik user; sekali per tempat per sesi (mengulang hanya memperbarui waktunya).
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item_id]
+              properties:
+                item_id: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Pilihan tercatat.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [history]
+                properties:
+                  history:
+                    type: object
+                    required: [item_id, place_id, action, created_at]
+                    properties:
+                      item_id: { type: string, format: uuid }
+                      place_id: { type: string, format: uuid }
+                      action: { type: string, enum: [chosen] }
+                      created_at: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /favorites:
+    get:
+      tags: [Umpan balik]
+      summary: Daftar tempat favorit milik user
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Favorit, terbaru dulu.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [favorites]
+                properties:
+                  favorites:
+                    type: array
+                    items:
+                      type: object
+                      required: [place, maps_url, created_at]
+                      properties:
+                        place: { $ref: '#/components/schemas/Place' }
+                        maps_url: { type: [string, 'null'] }
+                        created_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+    post:
+      tags: [Umpan balik]
+      summary: Simpan tempat ke favorit
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [place_id]
+              properties:
+                place_id: { type: string, format: uuid }
+      responses:
+        '200': { $ref: '#/components/responses/Favorite' }
+        '201': { $ref: '#/components/responses/Favorite' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /favorites/{place_id}:
+    delete:
+      tags: [Umpan balik]
+      summary: Hapus tempat dari favorit
+      description: Idempoten; favorit yang tidak ada (atau milik orang lain) tidak mengubah apa pun.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: place_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Terhapus (atau memang tidak ada). }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /stats:
+    get:
+      tags: [Umpan balik]
+      summary: Statistik aktivitas user untuk halaman Profil
+      description: Hitungan dari database, dan mood terbanyak pada tempat yang di-Like (hanya untuk julukan; tidak memengaruhi rekomendasi).
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Statistik user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stats]
+                properties:
+                  stats:
+                    type: object
+                    required: [liked, skipped, chosen, favorites, top_mood]
+                    properties:
+                      liked: { type: integer, minimum: 0 }
+                      skipped: { type: integer, minimum: 0 }
+                      chosen: { type: integer, minimum: 0, description: Tempat yang akhirnya dipilih (POST /history). }
+                      favorites: { type: integer, minimum: 0 }
+                      top_mood:
+                        type: [string, 'null']
+                        enum: [pedas, manis, gurih, berkuah, segar, crispy, null]
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token 64 karakter heksadesimal dari register/login/guest, berlaku 24 jam.
+
+  responses:
+    AuthResult:
+      description: Akun/guest beserta token baru.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [user, token, expires_at]
+            properties:
+              user: { $ref: '#/components/schemas/User' }
+              token: { type: string, pattern: '^[a-f0-9]{64}$' }
+              expires_at: { type: string, format: date-time }
+    Favorite:
+      description: 201 jika baru ditambahkan, 200 jika sudah ada.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [favorite]
+            properties:
+              favorite:
+                type: object
+                required: [place, maps_url]
+                properties:
+                  place: { $ref: '#/components/schemas/Place' }
+                  maps_url: { type: [string, 'null'] }
+    BadRequest:
+      description: Input tidak valid atau JSON rusak.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Token tidak ada, salah format, tidak dikenal, atau kedaluwarsa.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Sesi, item, atau tempat tidak ditemukan, atau bukan milik pemanggil.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    PayloadTooLarge:
+      description: Body lebih dari 16 KB.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    UnsupportedMediaType:
+      description: Content-Type bukan application/json.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooManyRequests:
+      description: Batas request per IP terlampaui.
+      headers:
+        Retry-After:
+          description: Detik sampai kuota pulih.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    Message:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    Health:
+      type: object
+      required: [status, database, model]
+      properties:
+        status: { type: string, enum: [ok, error] }
+        database: { type: string, enum: [ok, unreachable] }
+        model: { type: string, enum: [idle, loading, ready, error, disabled], description: Status model embedding. }
+    User:
+      type: object
+      required: [id, name, email, is_guest, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: [string, 'null'], description: null untuk guest. }
+        is_guest: { type: boolean }
+        created_at: { type: string, format: date-time }
+    SessionInput:
+      type: object
+      properties:
+        mode: { type: string, enum: [search, surprise], default: search }
+        budget_max: { type: [integer, 'null'], minimum: 0, maximum: 1000000, description: null = slider tidak disentuh atau "Rp 200.000+". }
+        food_type: { type: [string, 'null'], enum: [makanan_berat, cemilan, minuman, dessert, null] }
+        mood:
+          type: [array, 'null']
+          maxItems: 6
+          items: { type: string, enum: [pedas, manis, gurih, berkuah, segar, crispy] }
+        query_text: { type: [string, 'null'], maxLength: 200, description: Teks bebas "Ceritain maunya apa". }
+        radius_km: { type: [integer, 'null'], minimum: 1, maximum: 10, description: null = slider tidak disentuh. }
+        lat: { type: [number, 'null'], minimum: -90, maximum: 90 }
+        lng: { type: [number, 'null'], minimum: -180, maximum: 180 }
+        location_text: { type: [string, 'null'], maxLength: 200 }
+    SessionRef:
+      type: object
+      required: [session_id]
+      properties:
+        session_id: { type: string, format: uuid }
+    Place:
+      type: object
+      required: [id, name, category, cuisine, address, lat, lng, food_types, mood_tags, price_min, price_max]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        category: { type: [string, 'null'], description: 'amenity OSM: restaurant, cafe, fast_food, food_court.' }
+        cuisine: { type: [string, 'null'], description: Tag cuisine OSM apa adanya. }
+        address: { type: [string, 'null'] }
+        lat: { type: number }
+        lng: { type: number }
+        food_types: { type: array, items: { type: string, enum: [makanan_berat, cemilan, minuman, dessert] } }
+        mood_tags: { type: array, items: { type: string, enum: [pedas, manis, gurih, berkuah, segar, crispy] } }
+        price_min: { type: [integer, 'null'], description: Rupiah per orang; null bila belum tercatat. }
+        price_max: { type: [integer, 'null'] }
+    Item:
+      type: object
+      description: Satu item rekomendasi. Tidak ada field alasan.
+      required: [item_id, role, rank, match_percent, distance_m, maps_url, place, menu]
+      properties:
+        item_id: { type: string, format: uuid, description: Dipakai untuk Like/Skip dan pilihan akhir. }
+        role: { type: string, enum: [top, alt, surprise] }
+        rank: { type: integer, minimum: 1 }
+        match_percent: { type: [integer, 'null'], minimum: 0, maximum: 100, description: Skor backend dibulatkan; null untuk Surprise Me. }
+        distance_m: { type: [integer, 'null'] }
+        maps_url: { type: [string, 'null'], description: 'https://www.google.com/maps/search/?api=1&query=<lat>,<lng>' }
+        place: { $ref: '#/components/schemas/Place' }
+        menu:
+          type: array
+          description: Menu lokal (foods + food_places); boleh kosong.
+          items:
+            type: object
+            required: [food_id, name, price]
+            properties:
+              food_id: { type: string, format: uuid }
+              name: { type: string }
+              price: { type: [integer, 'null'] }
+    HistoryItem:
+      type: object
+      required: [place, maps_url, action, session_id, created_at]
+      properties:
+        place: { $ref: '#/components/schemas/Place' }
+        maps_url: { type: [string, 'null'] }
+        action: { type: string, enum: [like, skip, chosen] }
+        session_id: { type: [string, 'null'], format: uuid }
+        created_at: { type: string, format: date-time }
