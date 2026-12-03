@@ -9,7 +9,8 @@ export function createRateLimiter({ limit, windowMs = 60_000 }) {
     for (const [key, value] of attempts) {
       if (value.until <= now) attempts.delete(key)
     }
-    const key = request.socket.remoteAddress
+    const forwarded = request.headers?.['x-forwarded-for']?.split(',')[0]?.trim()
+    const key = forwarded || request.socket.remoteAddress
     const attempt = attempts.get(key) ?? { count: 0, until: now + windowMs }
     attempts.set(key, attempt)
     if (++attempt.count > limit) {

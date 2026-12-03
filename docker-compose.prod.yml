@@ -1,0 +1,54 @@
+# Konfigurasi Docker Compose untuk deployment produksi di 1 VM Linux IaaS (Azure).
+# Caddy melayani port 80 (HTTP) & 443 (HTTPS otomatis) dan meneruskan /api/* ke backend.
+
+services:
+  be:
+    build: ./be
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL wajib diisi di .env.prod}
+      HOST: 0.0.0.0
+      PORT: 3000
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:?FRONTEND_ORIGIN wajib diisi di .env.prod}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-Xenova/multilingual-e5-small}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-384}
+      MODEL_CACHE_DIR: /app/.model-cache
+      AI_ENABLED: ${AI_ENABLED:-true}
+    volumes:
+      - model-cache:/app/.model-cache
+    ports:
+      - "127.0.0.1:${BE_PORT:-3000}:3000"
+    restart: unless-stopped
+
+  fe:
+    build:
+      context: ./fe
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-/api}
+    ports:
+      - "127.0.0.1:${FE_PORT:-8080}:3000"
+    depends_on:
+      - be
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:-nwdc.indonesiacentral.cloudapp.azure.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - fe
+      - be
+    restart: unless-stopped
+
+volumes:
+  model-cache:
+  caddy-data:
+  caddy-config:

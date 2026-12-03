@@ -2,7 +2,20 @@
  * Satu-satunya tempat yang memanggil `fetch` ke backend MauMakan.
  * Menambahkan base URL, token, timeout, dan menyeragamkan error menjadi ApiError.
  */
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '')
+function getApiBaseUrl() {
+  const configured = process.env.NEXT_PUBLIC_API_BASE_URL
+  if (configured && configured !== 'http://localhost:3000') {
+    return configured.replace(/\/$/, '')
+  }
+  if (
+    typeof window !== 'undefined' &&
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1'
+  ) {
+    return '/api'
+  }
+  return (configured ?? 'http://localhost:3000').replace(/\/$/, '')
+}
 const TOKEN_KEY = 'maumakan.auth.token'
 const DEFAULT_TIMEOUT_MS = 15000
 
@@ -80,7 +93,7 @@ export async function apiRequest(
   const timeout = AbortSignal.timeout(timeoutMs)
   let response
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
+    response = await fetch(`${getApiBaseUrl()}${path}`, {
       method,
       headers: {
         Accept: 'application/json',
