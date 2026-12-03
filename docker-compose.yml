@@ -2,15 +2,15 @@ services:
   db:
     image: postgres:17-alpine
     environment:
-      POSTGRES_DB: maumakan
-      POSTGRES_USER: maumakan
-      POSTGRES_PASSWORD: maumakan
+      POSTGRES_DB: ${POSTGRES_DB:-maumakan}
+      POSTGRES_USER: ${POSTGRES_USER:-maumakan}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maumakan}
     volumes:
       - db-data:/var/lib/postgresql/data
       # Skema lengkap dijalankan otomatis saat volume database masih kosong.
       - ./be/erd/mau_makan_apa_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U maumakan -d maumakan"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-maumakan} -d ${POSTGRES_DB:-maumakan}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -23,10 +23,13 @@ services:
       - path: ./be/.env
         required: false
     environment:
-      DATABASE_URL: postgresql://maumakan:maumakan@db:5432/maumakan
+      DATABASE_URL: postgresql://${POSTGRES_USER:-maumakan}:${POSTGRES_PASSWORD:-maumakan}@db:5432/${POSTGRES_DB:-maumakan}
       HOST: 0.0.0.0
       PORT: 3000
-      FRONTEND_ORIGIN: http://localhost:8080
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:8080}
+      MODEL_CACHE_DIR: /app/.model-cache
+    volumes:
+      - model-cache:/app/.model-cache
     ports:
       - "3000:3000"
     depends_on:
@@ -38,7 +41,7 @@ services:
     build:
       context: ./fe
       args:
-        NEXT_PUBLIC_API_BASE_URL: http://localhost:3000
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:3000}
     ports:
       - "8080:3000"
     depends_on:
@@ -47,3 +50,4 @@ services:
 
 volumes:
   db-data:
+  model-cache:
