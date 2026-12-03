@@ -1,44 +1,43 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '')
-const TOKEN_KEY = 'maumakan.auth.token'
+import { apiRequest, tokenStorage } from './apiClient'
 
-async function request(path, { method = 'POST', body, authenticated = false } = {}) {
-  const token = sessionStorage.getItem(TOKEN_KEY)
-  let response
-  try {
-    response = await fetch(`${API_BASE_URL}/auth/${path}`, {
-      method,
-      headers: {
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        ...(authenticated && token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(15000),
-    })
-  } catch {
-    throw new Error('Tidak dapat terhubung ke server. Silakan coba lagi.')
-  }
-  const data = await response.json()
-  if (!response.ok) {
-    if (response.status === 401 && authenticated) sessionStorage.removeItem(TOKEN_KEY)
-    throw new Error(data.message || 'Permintaan gagal. Silakan coba lagi.')
-  }
-  return data
-}
-
-export async function authenticate(mode, credentials = {}) {
-  if (!['login', 'register', 'guest'].includes(mode)) throw new Error('Mode autentikasi tidak valid.')
-  const data = await request(mode, { body: credentials })
-  sessionStorage.setItem(TOKEN_KEY, data.token)
+async function startSession(path, body) {
+  const data = await apiRequest(path, { method: 'POST', body, auth: false })
+  tokenStorage.set(data.token)
   return data.user
 }
 
+/** Daftar akun baru. Mengembalikan user dan menyimpan token. */
+export function register({ name, email, password }) {
+  return startSession('/auth/register', { name, email, password })
+}
+
+/** Masuk dengan email dan password. */
+export function login({ email, password }) {
+  return startSession('/auth/login', { email, password })
+}
+
+/** Masuk sebagai guest (tanpa akun). */
+export function loginAsGuest() {
+  return startSession('/auth/guest', {})
+}
+
+/** User dari token tersimpan, atau null bila belum ada token / token ditolak. */
 export async function getCurrentUser() {
-  if (!sessionStorage.getItem(TOKEN_KEY)) return null
-  const data = await request('me', { method: 'GET', authenticated: true })
-  return data.user
+  if (!tokenStorage.get()) return null
+  try {
+    const data = await apiRequest('/auth/me')
+    return data.user
+  } catch (error) {
+    if (error.status === 401) return null
+    throw error
+  }
 }
 
+/** Keluar. Token lokal selalu dihapus, walaupun server tidak terjangkau. */
 export async function logout() {
-  await request('logout', { authenticated: true })
-  sessionStorage.removeItem(TOKEN_KEY)
+  try {
+    if (tokenStorage.get()) await apiRequest('/auth/logout', { method: 'POST' })
+  } finally {
+    tokenStorage.clear()
+  }
 }
